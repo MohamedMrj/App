@@ -1,14 +1,123 @@
 ﻿# Shared functions, Windows PowerShell 5.1. No changes outside report folders.
 Set-StrictMode -Version 2
+$script:PccVersion = '1.3.0'
 function Get-ManagementRoot { Join-Path $env:LOCALAPPDATA 'SystemManagement' }
-function Test-ExternalDrive {
-    try {
-        $v=Get-Volume -DriveLetter D -ErrorAction Stop
-        return ($v.FileSystemLabel -eq 'Seagate' -and $v.Size -gt 1700GB -and $v.Size -lt 2000GB -and (Test-Path -LiteralPath 'D:\'))
-    } catch { return $false }
+
+# --- Settings -------------------------------------------------------------
+# Defaults live in code; Configuration\Settings.json (user data, outside the
+# repository) overrides individual keys. A missing or unreadable file is never
+# fatal: the application must start without D: and without configuration.
+function Get-PccDefaultSettings {
+    [ordered]@{
+        ExternalDrive = [ordered]@{ Letter='D'; Label='Seagate'; VolumeGuid=''; SerialNumber=0 }
+        ActiveProjectRoots = @('C:\Development\ActiveProjects')
+        ExternalProjectRoots = @('D:\Development\Projects','D:\Development\ArchivedProjects')
+        ArchiveRoot = 'D:\Development\ArchivedProjects'
+        RestoreRoot = 'C:\Development\ActiveProjects'
+        InactiveDays = 90
+    }
 }
-function Assert-ExternalPath([string]$Path) {
-    if($Path -match '^D:\\' -and -not (Test-ExternalDrive)){throw 'Expected Seagate D: is offline or does not match. No external operation was started.'}
+function Get-PccSettingsPath { Join-Path (Get-ManagementRoot) 'Configuration\Settings.json' }
+function Get-PccSettings {
+    $s = Get-PccDefaultSettings
+    $p = Get-PccSettingsPath
+    if (Test-Path -LiteralPath $p -PathType Leaf) {
+        try {
+            $data = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $p -Raw)
+            foreach ($prop in $data.PSObject.Properties) {
+                if (-not $s.Contains($prop.Name)) { continue }
+                if ($prop.Name -eq 'ExternalDrive' -and $null -ne $prop.Value) {
+                    foreach ($k in @('Letter','Label','VolumeGuid','SerialNumber')) {
+                        if ($prop.Value.PSObject.Properties[$k]) { $s.ExternalDrive[$k] = $prop.Value.$k }
+                    }
+                } elseif ($prop.Name -match 'Roots$') {
+                    # Enumerate explicitly: PS 5.1 may deserialize arrays as one object.
+                    $s[$prop.Name] = @(foreach ($r in $prop.Value) { [string]$r })
+                } else { $s[$prop.Name] = $prop.Value }
+            }
+        } catch { Write-Warning "Settings.json unreadable; defaults used. $($_.Exception.Message)" }
+    }
+    $s
+}
+function Save-PccSettings($Settings) {
+    $p = Get-PccSettingsPath
+    New-Item -ItemType Directory -Path (Split-Path -Parent $p) -Force | Out-Null
+    Write-JsonAtomic $Settings $p
+}
+# Write to a temporary file, then replace, keeping one .previous copy.
+function Write-JsonAtomic($Object,[string]$Path) {
+    $tmp = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    Save-Json $Object $tmp
+    if (Test-Path -LiteralPath $Path) {
+        $prev = $Path + '.previous'
+        if (Test-Path -LiteralPath $prev) { Remove-Item -LiteralPath $prev -Force }
+        [IO.File]::Replace($tmp, $Path, $prev)
+    } else { [IO.File]::Move($tmp, $Path) }
+}
+
+# --- Volume identity ------------------------------------------------------
+# Get-Volume costs ~1.3 s per call on this PC; these Win32 calls cost ~30 ms.
+if (-not ('PCC.Vol' -as [type])) {
+    Add-Type -Namespace PCC -Name Vol -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+public static extern bool GetVolumeNameForVolumeMountPoint(string mountPoint, System.Text.StringBuilder name, int len);
+[DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+public static extern bool GetVolumeInformation(string root, System.Text.StringBuilder label, int labelLen, out uint serial, out uint maxComp, out uint flags, System.Text.StringBuilder fs, int fsLen);
+'@
+}
+function Get-VolumeIdentity([string]$Letter) {
+    $Letter = $Letter.TrimEnd(':','\').ToUpperInvariant()
+    if ($Letter -notmatch '^[A-Z]$') { return $null }
+    $root = "${Letter}:\"
+    try {
+        $d = New-Object IO.DriveInfo $Letter
+        if (-not $d.IsReady) { return $null }
+        $name = New-Object Text.StringBuilder 64
+        if (-not [PCC.Vol]::GetVolumeNameForVolumeMountPoint($root, $name, 64)) { return $null }
+        $label = New-Object Text.StringBuilder 261; $fs = New-Object Text.StringBuilder 261
+        $serial = [uint32]0; $max = [uint32]0; $flags = [uint32]0
+        if (-not [PCC.Vol]::GetVolumeInformation($root, $label, 261, [ref]$serial, [ref]$max, [ref]$flags, $fs, 261)) { return $null }
+        $guid = ''
+        if ($name.ToString() -match '\{([0-9a-fA-F-]{36})\}') { $guid = $Matches[1].ToLowerInvariant() }
+        [pscustomobject]@{
+            Letter=$Letter; VolumeGuid=$guid; SerialNumber=[long]$serial; Label=$label.ToString(); FileSystem=$fs.ToString()
+            TotalBytes=[long]$d.TotalSize; FreeBytes=[long]$d.TotalFreeSpace; DriveType=[string]$d.DriveType
+        }
+    } catch { return $null }
+}
+function Test-ExternalIdentity($Identity, $Expected) {
+    if ($null -eq $Identity) { return $false }
+    if ($Expected.VolumeGuid) {
+        # Registered identity: GUID and serial must both match. Label is cosmetic.
+        return ($Identity.VolumeGuid -eq ([string]$Expected.VolumeGuid).ToLowerInvariant() -and [long]$Identity.SerialNumber -eq [long]$Expected.SerialNumber)
+    }
+    # Legacy v1.2 heuristic, used only until the drive is registered.
+    return ($Identity.Label -eq $Expected.Label -and $Identity.FileSystem -eq 'NTFS' -and $Identity.TotalBytes -gt 1700GB -and $Identity.TotalBytes -lt 2000GB)
+}
+$script:ExternalCache = $null
+# Cached for a few seconds so one dashboard refresh does not re-query the
+# volume repeatedly. Destructive operations must pass -NoCache.
+function Test-ExternalDrive([switch]$NoCache) {
+    $now = [DateTime]::UtcNow
+    if (-not $NoCache -and $null -ne $script:ExternalCache -and ($now - $script:ExternalCache.At).TotalSeconds -lt 5) { return $script:ExternalCache.Online }
+    $expected = (Get-PccSettings).ExternalDrive
+    $online = Test-ExternalIdentity (Get-VolumeIdentity $expected.Letter) $expected
+    $script:ExternalCache = @{ At = $now; Online = $online }
+    return $online
+}
+# Reports where the registered external volume is, even under another letter.
+function Find-ExternalDrive {
+    $expected = (Get-PccSettings).ExternalDrive
+    if (-not $expected.VolumeGuid) { return $null }
+    foreach ($d in [IO.DriveInfo]::GetDrives()) {
+        $id = Get-VolumeIdentity $d.Name.Substring(0,1)
+        if (Test-ExternalIdentity $id $expected) { return $id }
+    }
+    return $null
+}
+function Assert-ExternalPath([string]$Path,[switch]$NoCache) {
+    $letter = (Get-PccSettings).ExternalDrive.Letter
+    if($Path -match ('^' + [regex]::Escape($letter) + ':') -and -not (Test-ExternalDrive -NoCache:$NoCache)){throw "Expected external drive ${letter}: is offline or does not match its registered identity. No external operation was started."}
 }
 function New-RunFolder([string]$Root, [string]$Kind) {
     Assert-ExternalPath $Root
@@ -16,10 +125,37 @@ function New-RunFolder([string]$Root, [string]$Kind) {
     New-Item -ItemType Directory -Path $path -Force -ErrorAction Stop | Out-Null
     $path
 }
-function Get-DriveSnapshot {
-    $includeD=Test-ExternalDrive
-    foreach ($v in (Get-Volume | Where-Object { $_.DriveLetter -eq 'C' -or ($includeD -and $_.DriveLetter -eq 'D') })) {
-        [pscustomobject]@{ Drive = [string]$v.DriveLetter; Label = $v.FileSystemLabel; TotalBytes = [long]$v.Size; FreeBytes = [long]$v.SizeRemaining; UsedBytes = [long]($v.Size-$v.SizeRemaining) }
+# Offline drives are omitted, never reported as empty.
+function Get-DriveSnapshot([switch]$LocalOnly) {
+    $letters = @('C')
+    if (-not $LocalOnly -and (Test-ExternalDrive)) { $letters += (Get-PccSettings).ExternalDrive.Letter }
+    foreach ($l in $letters) {
+        $v = Get-VolumeIdentity $l
+        if ($null -eq $v) { continue }
+        [pscustomobject]@{ Drive = $l; Label = $v.Label; TotalBytes = $v.TotalBytes; FreeBytes = $v.FreeBytes; UsedBytes = [long]($v.TotalBytes-$v.FreeBytes) }
+    }
+}
+# True when $Path resolves (canonically) to a location strictly inside $Root.
+function Test-PathUnder([string]$Path,[string]$Root) {
+    if (-not $Path -or -not $Root) { return $false }
+    if (-not [IO.Path]::IsPathRooted($Path) -or $Path.StartsWith('\\')) { return $false }
+    $p = [IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $r = [IO.Path]::GetFullPath($Root).TrimEnd('\') + '\'
+    return ($p.Length -gt $r.Length -and $p.StartsWith($r, [StringComparison]::OrdinalIgnoreCase))
+}
+# Every existing component from $Path up to its drive root must be a real
+# directory, not a junction, symbolic link or mount point.
+function Assert-NoReparseAncestors([string]$Path) {
+    $dir = [IO.Path]::GetFullPath($Path).TrimEnd('\')
+    while ($dir) {
+        if ($dir -match '^[A-Za-z]:$') { break }   # drive root reached
+        if (Test-Path -LiteralPath $dir) {
+            $entry = Get-Item -LiteralPath $dir -Force
+            if (-not $entry.PSIsContainer -or (Test-Link $entry)) { throw "Unsafe path component (link or not a folder): $dir" }
+        }
+        $next = Split-Path -Parent $dir
+        if (-not $next -or $next -eq $dir) { break }
+        $dir = $next.TrimEnd('\')
     }
 }
 function Get-ExpectedPaths {
