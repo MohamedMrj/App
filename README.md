@@ -2,11 +2,19 @@
 
 Personal Windows 11 storage, software and project management. It has a native Windows Forms dashboard over PowerShell 5.1 engines. There is no service, no web server, no Node/Python dependency and no database.
 
-**Version:** 1.4.0. **User guide:** [Docs/Handbook.md](Docs/Handbook.md), also in the app's **Help** tab (F1).
+**Version:** 1.4.1. **User guide:** [Docs/Handbook.md](Docs/Handbook.md), also in the app's **Help** tab (F1).
 
 ## Run
 
-Double-click `Launch Dashboard.cmd`, or use Settings → **Create desktop shortcut**. It runs `powershell.exe -STA` (Windows PowerShell 5.1, built into Windows). The external drive D: is optional.
+Double-click **`PC Control Center.exe`**, or use the desktop shortcut (Settings → **Create desktop shortcut** creates or updates it). `Launch Dashboard.cmd` does the same thing. The external drive D: is optional.
+
+`PC Control Center.exe` is a 100 KB launcher built on this PC from `Launcher\Launcher.cs`. It is a Windows program, not a console one, so no terminal window appears. It starts Windows PowerShell 5.1 hidden and shows an error dialog (logged to `Logs\Dashboard\Launcher-last-error.txt`) if the dashboard fails to start. It is a build output and is not in Git. To rebuild it after a fresh copy or a launcher change:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\SystemManagement\App\Launcher\Build-Launcher.ps1"
+```
+
+The build uses the C# compiler that ships with the .NET Framework in Windows. Nothing is downloaded or installed.
 
 ## Layout
 

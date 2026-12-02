@@ -23,6 +23,7 @@
 | `Engine\Install-Tracked.ps1` | Winget install/uninstall with before/after snapshots |
 | `Engine\Optimize-Windows.ps1` | One-time Windows debloat/privacy script (elevated, separate console) |
 | `Import-History.ps1` | Copies v1.0/1.1 history from `D:\SystemManagement` |
+| `Launcher\Launcher.cs`, `Launcher\Build-Launcher.ps1` | Build `PC Control Center.exe`, a Windows-subsystem launcher with no console window. It starts powershell.exe with CreateNoWindow and reports a failed start with a dialog and a log. Build output, not committed |
 
 ## UI shell
 

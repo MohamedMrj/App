@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.1 — 2 December 2026
+
+### Fixed
+- **Black terminal window at start-up.** `powershell.exe` is a console program, so Windows 11 opens a terminal for it, often in Windows Terminal, before `-WindowStyle Hidden` can take effect. The new `PC Control Center.exe` launcher is a Windows-subsystem program that starts PowerShell with no window at all. Verified: the only window that appears is the dashboard.
+- **Desktop shortcut "PC Control Center - Local" opened the old 1.2.0.** It now starts the current version through the launcher and has an icon. **Create desktop shortcut** updates an existing PC Control Center shortcut instead of adding a second one.
+
+### Added
+- `Launcher\Launcher.cs` and `Launcher\Build-Launcher.ps1`. The build uses the in-box .NET Framework compiler; the icon is drawn by the script. If the dashboard fails to start, the launcher shows the error and writes `Logs\Dashboard\Launcher-last-error.txt`.
+- `Launch Dashboard.cmd` uses the launcher when it is present.
+
 ## 1.4.0 — 2 December 2026 (new look)
 
 ### Added

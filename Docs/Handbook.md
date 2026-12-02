@@ -1,6 +1,6 @@
 # PC management handbook
 
-Personal reference • Windows 11 • PC Control Center 1.4.0 • 2 December 2026
+Personal reference • Windows 11 • PC Control Center 1.4.1 • 2 December 2026
 
 Your setup is intended to make storage predictable, not to eliminate every Windows-managed file. Use this handbook whenever installing an application, creating a project, reclaiming space, or checking where files went. Keep it on C: so it is available without the external drive. This handbook ships with PC Control Center (`App\Docs\Handbook.md`) and is shown in its **Help** tab; it is updated together with the application, so the button guide always matches the installed version. Press **F1** on any dashboard tab to open the matching section.
 
@@ -78,7 +78,7 @@ All eight should resolve to C:\Development, with matching active and configured 
 
 ## 03 · PC Control Center: complete button guide
 
-From v1.3.0 the application lives at `%LOCALAPPDATA%\SystemManagement\App` (a Git repository; launch with `Launch Dashboard.cmd` there, or create a shortcut with **Create desktop shortcut**). The previous version stays untouched at `%LOCALAPPDATA%\SystemManagement\PC-Control-Center-v1.2.0` as a fallback, and the old shortcut **PC Control Center - Local** still opens it. Both versions share the same `Logs`, `Configuration` and `Inventory` folders. The dashboard uses native Windows Forms and PowerShell engines; there is no resident service or automatic cleanup.
+Launch it with the desktop shortcut **PC Control Center - Local**. Since 1.4.1 it opens the current version, through `PC Control Center.exe`, without a black terminal window. The application lives at `%LOCALAPPDATA%\SystemManagement\App` (a Git repository). **Settings → Create desktop shortcut** repairs or recreates the shortcut. If the dashboard ever fails to start, the launcher shows an error message instead of nothing. The previous version stays untouched at `%LOCALAPPDATA%\SystemManagement\PC-Control-Center-v1.2.0` as a fallback; start it with `Launch Dashboard.cmd` in that folder. Both versions share the same `Logs`, `Configuration` and `Inventory` folders. The dashboard uses native Windows Forms and PowerShell engines; there is no resident service or automatic cleanup.
 
 ### Finding your way around
 

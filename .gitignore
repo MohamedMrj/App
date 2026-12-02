@@ -2,3 +2,6 @@
 *.tmp
 *.bak.*
 TestResults/
+# Build outputs of Launcher\Build-Launcher.ps1 (rebuild locally; never commit binaries)
+/PC Control Center.exe
+/Launcher/app.ico

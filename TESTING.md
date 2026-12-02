@@ -30,6 +30,7 @@ v1.4.0 result: **75/75 tests passed; smoke test passed in both themes** (2 Decem
 | Restore to C: | Byte-identical, same `git status` as before archiving |
 | Restore again | Refused (target exists) |
 | Quick audit (C: only) | Completed in 34 s, scope recorded as Local |
+| Desktop shortcut via `PC Control Center.exe` (1.4.1) | Only visible new window is the dashboard; 0 console or terminal windows (checked by enumerating windows during start-up). Failing start: error dialog and log shown |
 | Dashboard with the registered drive unreachable (simulated: copied data, drive letter changed) | Starts normally; D: offline; external projects greyed "Drive offline (last scan)"; wrong-letter hint shown |
 
 The test project and its archive were deleted afterwards. Physically unplugging the drive during an operation has not been tested; the code path is covered by the identity checks before every step.

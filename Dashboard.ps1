@@ -1292,15 +1292,27 @@ function Register-ExternalDrive {
     Refresh-All
     Alert 'External drive registered. Settings saved to Configuration\Settings.json.'
 }
+# Desktop shortcut to the windowless launcher (no console window). An existing
+# PC Control Center shortcut (any name, any version) is updated in place.
 function New-Shortcut {
     $desktop=[Environment]::GetFolderPath('DesktopDirectory')
-    $path=Join-Path $desktop 'PC Control Center.lnk'
-    if((Test-Path -LiteralPath $path) -and -not (Ask 'Replace the existing PC Control Center shortcut?')){return}
-    $shell=New-Object -ComObject WScript.Shell; $shortcut=$shell.CreateShortcut($path)
-    $shortcut.TargetPath=Join-Path $PSHOME 'powershell.exe'
-    $shortcut.Arguments='-NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+(Join-Path $PSScriptRoot 'Dashboard.ps1')+'"'
-    $shortcut.WorkingDirectory=$PSScriptRoot; $shortcut.Description='Local PC storage and software management'; $shortcut.Save()
-    Alert 'Desktop shortcut created. The Seagate drive is optional.'
+    $shell=New-Object -ComObject WScript.Shell
+    $launcher=Join-Path $PSScriptRoot 'PC Control Center.exe'
+    $existing=@(Get-ChildItem -LiteralPath $desktop -Filter '*.lnk' -ErrorAction SilentlyContinue | Where-Object {
+        $l=$shell.CreateShortcut($_.FullName); ($l.TargetPath -like '*PC Control Center.exe') -or ($l.Arguments -match 'SystemManagement\\.*Dashboard\.ps1')
+    })
+    $path=if($existing.Count){$existing[0].FullName}else{Join-Path $desktop 'PC Control Center.lnk'}
+    if(-not (Ask "$(if($existing.Count){'Update'}else{'Create'}) the desktop shortcut so it opens this version ($appVersion)?`r`n`r`n$path")){return}
+    $shortcut=$shell.CreateShortcut($path)
+    if(Test-Path -LiteralPath $launcher){
+        $shortcut.TargetPath=$launcher; $shortcut.Arguments=''; $shortcut.IconLocation="$launcher,0"
+    } else {
+        # Fallback when the launcher has not been built (Launcher\Build-Launcher.ps1): a console may flash briefly.
+        $shortcut.TargetPath=Join-Path $PSHOME 'powershell.exe'
+        $shortcut.Arguments='-NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+(Join-Path $PSScriptRoot 'Dashboard.ps1')+'"'
+    }
+    $shortcut.WorkingDirectory=$PSScriptRoot; $shortcut.Description='PC Control Center - storage, projects and software management'; $shortcut.Save()
+    Alert "Desktop shortcut ready: $(Split-Path -Leaf $path). The external drive is optional."
 }
 # Wire events only after controls and functions exist.
 $reportPick.Add_SelectedIndexChanged({
