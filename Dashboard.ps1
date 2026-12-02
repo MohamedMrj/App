@@ -1,5 +1,5 @@
 ﻿#requires -Version 5.1
-# PC Control Center v1.2.0 - local Windows Forms UI, no network listener or resident service.
+# PC Control Center - local Windows Forms UI, no network listener or resident service.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -7,6 +7,10 @@ Add-Type -AssemblyName System.Drawing
 $root = Join-Path $env:LOCALAPPDATA 'SystemManagement'
 $engine = Join-Path $PSScriptRoot 'Engine'
 . "$engine\Common.ps1"
+. "$engine\Worker.ps1"
+. "$engine\Projects.ps1"
+. "$engine\Help.ps1"
+$appVersion = $script:PccVersion
 function Alert([string]$message) { [void][Windows.Forms.MessageBox]::Show($message,'PC Control Center','OK','Information') }
 function Ask([string]$message) { [Windows.Forms.MessageBox]::Show($message,'Confirm operation','YesNo','Warning','Button2') -eq [Windows.Forms.DialogResult]::Yes }
 function Require-Drive {
@@ -23,7 +27,8 @@ $ink = [Drawing.Color]::FromArgb(28,42,59)
 $blue = [Drawing.Color]::FromArgb(29,91,157)
 $font = New-Object Drawing.Font('Segoe UI',10)
 $form = New-Object Windows.Forms.Form
-$form.Text = 'PC Control Center 1.2.0 | SystemManagement'
+$form.Text = "PC Control Center $appVersion | SystemManagement"
+$form.KeyPreview = $true
 $form.Size = New-Object Drawing.Size(1250,830)
 $form.MinimumSize = New-Object Drawing.Size(1020,680)
 $form.StartPosition = 'CenterScreen'
@@ -67,6 +72,11 @@ function Grid-New {
     $g.SelectionMode='FullRowSelect'; $g.BackgroundColor=[Drawing.Color]::White
     $g.BorderStyle='None'; $g.AutoSizeColumnsMode='Fill'; $g.AutoSizeRowsMode='None'
     $g.RowTemplate.Height=27; $g.AlternatingRowsDefaultCellStyle.BackColor=$bg
+    # Numeric columns sort as numbers (cells hold invariant-culture strings).
+    $g.Add_SortCompare({ param($sender,$e)
+        $a=0.0; $b=0.0; $inv=[Globalization.CultureInfo]::InvariantCulture; $st=[Globalization.NumberStyles]::Float
+        if([double]::TryParse([string]$e.CellValue1,$st,$inv,[ref]$a) -and [double]::TryParse([string]$e.CellValue2,$st,$inv,[ref]$b)){ $e.SortResult=$a.CompareTo($b); $e.Handled=$true }
+    })
     $g
 }
 function Fill-Grid($grid,$rows,[string[]]$cols,[int]$limit=1000) {
@@ -84,45 +94,33 @@ function Fill-Grid($grid,$rows,[string[]]$cols,[int]$limit=1000) {
 }
 function Open-Local([string]$path) { Assert-ExternalPath $path; if(-not (Test-Path -LiteralPath $path)){throw "Not found: $path"}; Invoke-Item -LiteralPath $path }
 function Read-CsvSafe([string]$path) { if(Test-Path -LiteralPath $path){Import-Csv -LiteralPath $path} }
-function Quote-PS([string]$s) { "'" + $s.Replace("'","''") + "'" }
-function Set-Busy([bool]$busy) { foreach($b in $script:busyButtons){$b.Enabled=-not $busy} }
+function Quote-PS([string]$s) { ConvertTo-PSLiteral $s }
+function Set-Busy([bool]$busy) {
+    foreach($b in $script:busyButtons){$b.Enabled=-not $busy}
+    if($cancelButton){$cancelButton.Enabled=$busy -and $null -ne $script:task -and -not $script:task.Elevated}
+}
 # Use a child Windows PowerShell 5.1 process to keep the dashboard responsive.
 # User strings are quoted as PowerShell literals, never interpreted as commands.
-function Start-Task([string]$label,[string]$command) {
+# Worker logic (completion marker, CLIXML filtering) lives in Engine\Worker.ps1.
+# $onSuccess runs on the UI thread only when the worker confirms success; it
+# receives the task folder, so engines can hand back structured results.
+function Start-Task([string]$label,[string]$command,[scriptblock]$onSuccess=$null,[string]$cancelWarning='') {
     Require-Drive
     if($null -ne $script:task){throw 'Another operation is already running.'}
     $dir=New-RunFolder (Join-Path $root 'Logs\Dashboard') 'Task'
-    $out=Join-Path $dir 'Output.txt'; $err=Join-Path $dir 'Errors.txt'
-    $completion=Join-Path $dir 'WorkerExitCode.txt'
-    # The marker is written only after the operation returns or throws. It is
-    # independent of the occasionally unavailable Start-Process ExitCode property.
-    $prefix=@'
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-$workerCode = 1
-try {
-    & {
-'@
-    $suffix=@'
-    } 6>&1
-    $workerCode = 0
-} catch {
-    [Console]::Error.WriteLine($_.ToString())
-    [Console]::Error.WriteLine($_.ScriptStackTrace)
-} finally {
-    [IO.File]::WriteAllText(__COMPLETION_PATH__, [string]$workerCode)
-}
-exit $workerCode
-'@
-    $suffix=$suffix.Replace('__COMPLETION_PATH__',(Quote-PS $completion))
-    $wrapper=$prefix + "`r`n" + $command + "`r`n" + $suffix
-    $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wrapper))
-    $exe=Join-Path $PSHOME 'powershell.exe'
-    $proc=Start-Process -FilePath $exe -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',$encoded) -RedirectStandardOutput $out -RedirectStandardError $err -WindowStyle Hidden -PassThru
-    # Retain the process handle where available to improve ExitCode reliability.
-    try { $null=$proc.Handle } catch { }
-    $script:task=[pscustomobject]@{Process=$proc;Label=$label;Output=$out;Error=$err;Folder=$dir;Elevated=$false;Completion=$completion}
+    $w=Start-WorkerProcess $command $dir
+    $script:task=[pscustomobject]@{Process=$w.Process;Label=$label;Output=$w.Output;Error=$w.Error;Folder=$dir;Elevated=$false;Completion=$w.Completion;OnSuccess=$onSuccess;Cancelled=$false;CancelWarning=$cancelWarning}
     Set-Busy $true; $status.Text="Running: $label"; $activity.Text="Starting $label..."; $tabs.SelectedTab=$activityTab
+}
+function Cancel-Task {
+    $t=$script:task
+    if($null -eq $t -or $t.Elevated){return}
+    $msg="Cancel '$($t.Label)'?`r`n`r`nThe worker and any programs it started are stopped immediately."
+    if($t.CancelWarning){$msg+="`r`n`r`n$($t.CancelWarning)"}
+    if(-not (Ask $msg)){return}
+    $t.Cancelled=$true
+    try{[IO.File]::WriteAllText((Join-Path $t.Folder 'Cancelled.txt'),(Get-Date).ToString('o'))}catch{}
+    Stop-WorkerTree $t.Process
 }
 function Start-Optimize([bool]$apply) {
     Require-Drive
@@ -161,6 +159,7 @@ $summary=Text-Label 'No report loaded.' 12; $overviewBody.Controls.Add($summary)
 $overviewBody.Controls.Add((Text-Label 'Quick actions' 16 $true))
 $quick=Panel-Flow; $overviewBody.Controls.Add($quick)
 [void](Btn $quick 'Run storage audit' { Run-Audit })
+[void](Btn $quick 'Quick audit (C: only)' { Run-Audit $true })
 [void](Btn $quick 'Open latest report' { Open-Latest } $false)
 [void](Btn $quick 'Development folder' { Open-Local 'C:\Development' } $false)
 [void](Btn $quick 'Management logs' { Open-Local (Join-Path $root 'Logs') } $false)
@@ -169,6 +168,8 @@ $overviewBar=Panel-Flow
 [void](Btn $overviewBar 'Refresh dashboard' { Refresh-All } $false)
 [void](Btn $overviewBar 'Import old D: history' { Start-Task 'Import previous history' ('& '+(Quote-PS (Join-Path $PSScriptRoot 'Import-History.ps1'))) })
 [void](Btn $overviewBar 'Create desktop shortcut' { New-Shortcut } $false)
+[void](Btn $overviewBar 'Register external drive' { Register-ExternalDrive } $false)
+[void](Btn $overviewBar 'Help (F1)' { Show-Help 'Overview' } $false)
 Tab-Layout $overview $overviewBody $overviewBar
 # Audit history and detailed views
 $reportsTab=Tab-New 'Storage & reports'; $reportsBar=Panel-Flow
@@ -254,14 +255,25 @@ $configBar.Controls.Add((Text-Label 'Expected vs persistent user environment var
 $configGrid=Grid-New; Tab-Layout $configTab $configGrid $configBar
 # Projects and tool inventory
 $projectsTab=Tab-New 'Projects'; $projectsBar=Panel-Flow 'TopDown'; $projectsBar.WrapContents=$false
-$projectsBar.Controls.Add((Text-Label 'Projects | active SSD and optional Seagate' 15 $true))
+$projectsBar.Controls.Add((Text-Label 'Project Manager | active C: projects, external and archived projects' 15 $true))
 $projectRow=Panel-Flow; $projectsBar.Controls.Add($projectRow)
-[void](Btn $projectRow 'Refresh projects' { Refresh-Projects } $false)
-[void](Btn $projectRow 'Open selected' { Open-Local (Selected-Project) } $false)
+[void](Btn $projectRow 'Scan projects' { Scan-Projects })
+[void](Btn $projectRow 'Open folder' { Open-Local (Selected-Project).Path } $false)
 [void](Btn $projectRow 'Open in VS Code' { Open-ProjectCode } $false)
+[void](Btn $projectRow 'Project details' { Show-ProjectDetails } $false)
 [void](Btn $projectRow 'New local folder' { New-ProjectFolder })
-[void](Btn $projectRow 'Restore locked dependencies' { Restore-ProjectDependencies })
-$projectInfo=Text-Label 'Project roots are direct children; sizes are from latest audit.' 9; $projectsBar.Controls.Add($projectInfo)
+[void](Btn $projectRow 'Restore dependencies' { Restore-ProjectDependencies })
+$projectRow2=Panel-Flow; $projectsBar.Controls.Add($projectRow2)
+[void](Btn $projectRow2 'Archive to external drive...' { Start-ArchivePreflight })
+[void](Btn $projectRow2 'Remove local copy...' { Start-RemoveSource })
+[void](Btn $projectRow2 'Copy / restore to C:...' { Start-ProjectRestore })
+[void](Btn $projectRow2 'Verify archive' { Start-ArchiveVerify })
+[void](Btn $projectRow2 'Help' { Show-Help 'Projects' } $false)
+$projectRow3=Panel-Flow; $projectsBar.Controls.Add($projectRow3); $projectRow3.Controls.Add((Text-Label 'Show'))
+$projectView=New-Object Windows.Forms.ComboBox; $projectView.DropDownStyle='DropDownList'; $projectView.Width=170
+[void]$projectView.Items.AddRange([object[]]@('Projects','Archives')); $projectView.SelectedIndex=0; $projectRow3.Controls.Add($projectView)
+$projectRow3.Controls.Add((Text-Label 'Filter')); $projectFilter=Box-Input $projectRow3 220
+$projectInfo=Text-Label 'Click Scan projects to measure sizes and Git state (read-only).' 9; $projectRow3.Controls.Add($projectInfo)
 $projectsGrid=Grid-New; Tab-Layout $projectsTab $projectsGrid $projectsBar
 $devToolsTab=Tab-New 'Dev tools'; $devToolsBar=Panel-Flow 'TopDown'; $devToolsBar.WrapContents=$false
 $devToolsBar.Controls.Add((Text-Label 'Development tool and package inspection' 15 $true))
@@ -291,18 +303,44 @@ $optRow=Panel-Flow; $systemBody.Controls.Add($optRow)
 $systemBody.Controls.Add((Text-Label 'The optimization tool opens its own elevated console and preserves the existing restore-point safeguard.' 9))
 $systemBody.Controls.Add((Text-Label 'Portable tools and inventory' 15 $true))
 $toolsRow=Panel-Flow; $systemBody.Controls.Add($toolsRow)
-[void](Btn $toolsRow 'Portable apps folder' { Open-Local 'D:\Software\Portable' } $false)
+[void](Btn $toolsRow 'Portable apps folder' { Open-Local 'C:\Software\Portable' } $false)
 [void](Btn $toolsRow 'Original baseline inventory' { Open-Local (Join-Path $root 'Inventory') } $false)
 [void](Btn $toolsRow 'Dashboard files' { Open-Local $PSScriptRoot } $false)
 Tab-Layout $systemTab $systemBody $systemBar
+# Help & Documentation: the PC Management Handbook (Docs\Handbook.md).
+$helpTab=Tab-New 'Help'
+$helpSplit=New-Object Windows.Forms.SplitContainer; $helpSplit.Dock='Fill'; $helpSplit.SplitterDistance=330; $helpSplit.FixedPanel='Panel1'
+$helpSearchBar=Panel-Flow 'TopDown'; $helpSearchBar.WrapContents=$false; $helpSearchBar.Dock='Top'
+$helpSearchBar.Controls.Add((Text-Label 'Search the handbook' 11 $true))
+$helpSearch=Box-Input $helpSearchBar 290
+$helpCount=Text-Label '' 9; $helpSearchBar.Controls.Add($helpCount)
+$helpList=New-Object Windows.Forms.ListBox; $helpList.Dock='Fill'; $helpList.IntegralHeight=$false; $helpList.Font=New-Object Drawing.Font('Segoe UI',10)
+$helpSplit.Panel1.Controls.Add($helpList); $helpSplit.Panel1.Controls.Add($helpSearchBar)
+$helpView=New-Object Windows.Forms.RichTextBox; $helpView.Dock='Fill'; $helpView.ReadOnly=$true; $helpView.BackColor=[Drawing.Color]::White; $helpView.BorderStyle='None'; $helpView.DetectUrls=$true
+$helpView.Add_LinkClicked({param($s,$e) if($e.LinkText -match '^https://'){Start-Process $e.LinkText}})
+$helpCmdBar=Panel-Flow; $helpCmdBar.Dock='Bottom'
+$helpCmdBar.Controls.Add((Text-Label 'Commands in this section'))
+$helpCmds=New-Object Windows.Forms.ComboBox; $helpCmds.DropDownStyle='DropDownList'; $helpCmds.Width=430; $helpCmds.Font=New-Object Drawing.Font('Consolas',9.5); $helpCmdBar.Controls.Add($helpCmds)
+[void](Btn $helpCmdBar 'Copy command' { Copy-HelpCommand } $false)
+[void](Btn $helpCmdBar 'Copy section text' { if($script:helpCurrent){[Windows.Forms.Clipboard]::SetText($script:helpCurrent.Body);$status.Text='Section copied to the clipboard.'} } $false)
+[void](Btn $helpCmdBar 'Open handbook file' { Open-Local (Get-HandbookPath) } $false)
+$helpSplit.Panel2.Controls.Add($helpView); $helpSplit.Panel2.Controls.Add($helpCmdBar)
+$helpTab.Controls.Add($helpSplit)
+$helpTab.Controls.Add((New-Object Windows.Forms.Label -Property @{Text='Press F1 on any tab for the matching handbook section. Commands are copied, never run automatically: read them before pasting into a terminal.';Dock='Top';Height=26;Padding=(New-Object Windows.Forms.Padding(8,6,8,0))}))
 # Activity
 $activityTab=Tab-New 'Activity'; $activityBar=Panel-Flow
+$cancelButton=Btn $activityBar 'Cancel operation' { Cancel-Task } $false
+$cancelButton.BackColor=[Drawing.Color]::FromArgb(176,48,48); $cancelButton.Enabled=$false
 [void](Btn $activityBar 'Open task logs' { Open-Local (Join-Path $root 'Logs\Dashboard') } $false)
 [void](Btn $activityBar 'Back to overview' { $tabs.SelectedTab=$overview } $false)
 $activity=New-Object Windows.Forms.TextBox; $activity.Multiline=$true; $activity.ReadOnly=$true; $activity.ScrollBars='Both'; $activity.WordWrap=$false; $activity.Font=New-Object Drawing.Font('Consolas',10); $activity.BackColor=[Drawing.Color]::White; $activity.Text='Ready. Start an operation using the dashboard.'
 Tab-Layout $activityTab $activity $activityBar
 # Actions and report loading. All long-running operations use the worker above.
-function Run-Audit { Start-Task 'Storage audit' ('& '+(Quote-PS (Join-Path $engine 'Audit-PC.ps1'))) }
+function Run-Audit([bool]$localOnly=$false) {
+    $cmd='& '+(Quote-PS (Join-Path $engine 'Audit-PC.ps1'))
+    if($localOnly){$cmd+=' -LocalOnly'}
+    Start-Task $(if($localOnly){'Storage audit (C: only)'}else{'Storage audit'}) $cmd $null 'The cancelled audit is kept as Incomplete and is never used as a baseline or comparison.'
+}
 function Get-AuditRuns {
     $path=Join-Path $root 'Logs\Audits'
     if(Test-Path -LiteralPath $path){Get-ChildItem -LiteralPath $path -Directory -Filter 'Audit-*' | Sort-Object Name -Descending}
@@ -418,7 +456,8 @@ function Color-Changes($grid,[string]$column) {
     if(-not $grid.Columns.Contains($column)){return}
     foreach($row in $grid.Rows){
         $v=0.0
-        if([double]::TryParse([string]$row.Cells[$column].Value,[ref]$v)){
+        # Invariant culture: cell values are invariant strings; sv-SE uses a decimal comma.
+        if([double]::TryParse([string]$row.Cells[$column].Value,[Globalization.NumberStyles]::Float,[Globalization.CultureInfo]::InvariantCulture,[ref]$v)){
             if($v -gt 0){$row.Cells[$column].Style.ForeColor=[Drawing.Color]::Firebrick}
             elseif($v -lt 0){$row.Cells[$column].Style.ForeColor=[Drawing.Color]::ForestGreen}
         }
@@ -533,30 +572,222 @@ function Restore-DevelopmentPaths {
     Refresh-Config
     Alert "Configured paths. Previous values saved in $dir. Restart other terminals or applications to pick up the changes."
 }
+# ---- Project Manager -------------------------------------------------------
+# The grid merges a live, cheap folder listing with the cached scan index
+# (Logs\Projects\ProjectIndex.json). Projects on an offline external drive
+# stay visible from the cache, marked offline: absent is not deleted.
+$script:projectIndex=@{}; $script:projectIndexTime=''
+function MB($b){ if($null -eq $b -or $b -eq ''){''}else{[string][math]::Round(([double]$b)/1MB,1)} }
+function Load-ProjectIndex {
+    $script:projectIndex=@{}; $script:projectIndexTime=''
+    $p=Get-ProjectIndexPath
+    if(-not (Test-Path -LiteralPath $p)){return}
+    try{
+        $idx=ConvertFrom-Json -InputObject (Get-Content -LiteralPath $p -Raw)
+        $script:projectIndexTime=[string]$idx.ScannedAt
+        foreach($r in $idx.Projects){ if($null -ne $r){ $script:projectIndex[([string]$r.Path).ToLowerInvariant()]=$r } }
+    }catch{ $status.Text="Project index unreadable: $($_.Exception.Message)" }
+}
+function Get-Prop($o,[string]$n){ if($null -ne $o -and $o.PSObject.Properties[$n]){$o.$n}else{$null} }
 function Refresh-Projects {
-    $roots=@('C:\Development\ActiveProjects')
-    if(Test-ExternalDrive){$roots+=@('D:\Development\Projects','D:\Development\ArchivedProjects')}
-    $sizes=@{}; $latest=Get-CompletedAudits | Select-Object -First 1
-    if($latest){foreach($f in @(Read-CsvSafe (Join-Path $latest.FullName 'Folders.csv'))){$sizes[$f.Path]=$f.GiB}}
-    $rows=@(foreach($pr in $roots){
-        if(-not (Test-Path -LiteralPath $pr -PathType Container)){continue}
-        foreach($d in @(Get-ChildItem -LiteralPath $pr -Directory -ErrorAction SilentlyContinue)){
-            if(Test-Link $d){continue}
-            $kinds=@(); foreach($m in @('package.json','pyproject.toml','requirements.txt','ProjectSettings\ProjectVersion.txt','.git')){if(Test-Path -LiteralPath (Join-Path $d.FullName $m)){$kinds+=$m}}
-            [pscustomobject]@{Name=$d.Name;Path=$d.FullName;Markers=($kinds -join ', ');AuditGiB=$(if($sizes.ContainsKey($d.FullName)){$sizes[$d.FullName]}else{'Not scanned'})}
-        }
-    })
-    Fill-Grid $projectsGrid $rows @('Name','Path','Markers','AuditGiB')
-    $projectInfo.Text="$($rows.Count) direct project folders | $(if(Test-ExternalDrive){'D: online'}else{'D: offline; external projects omitted'}) | Sizes from latest audit, not live."
+    Load-ProjectIndex
+    $settings=Get-PccSettings; $online=Test-ExternalDrive
+    $term=$projectFilter.Text.Trim()
+    if([string]$projectView.SelectedItem -eq 'Archives'){
+        $rows=@(foreach($m in @(Get-ArchiveRecords)){
+            $state=[string]$m.Status
+            if($state -eq 'Verified'){ $state=if($m.SourceRemoved){'Verified; local copy removed'}elseif($m.PSObject.Properties['LeftoverPath']){"Verified; local removal PARTIAL - see $($m.LeftoverPath)"}else{'Verified; local copy still on C:'} }
+            elseif($state -eq 'Copying' -and -not ($script:task -and $script:task.Label -like "Archive $($m.ProjectName)*")){ $state='Interrupted (incomplete; not usable)' }
+            [pscustomobject]@{Project=$m.ProjectName;Status=$state;Archived=$(try{([datetime]$m.Completed).ToString('yyyy-MM-dd HH:mm')}catch{''});Files=$m.FileCount;SizeMB=(MB $m.TotalBytes);Restores=@($m.Restores).Count;Drive=$(if($online){'Online'}else{'Offline'});ArchivePath=$m.ArchivePath;SourcePath=$m.SourcePath;Id=$m.Id}
+        })
+        if($term){$rows=@($rows | Where-Object { ($_.Project+' '+$_.ArchivePath+' '+$_.Status).IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -ge 0 })}
+        Fill-Grid $projectsGrid $rows @('Project','Status','Archived','Files','SizeMB','Restores','Drive','ArchivePath','SourcePath','Id')
+        $projectInfo.Text="$($rows.Count) archive record(s), kept on C: | external drive $(if($online){'online'}else{'offline: archives listed from local records'})"
+        return
+    }
+    $seen=@{}
+    $rows=New-Object 'System.Collections.Generic.List[object]'
+    foreach($f in @(Get-ProjectFolders $settings)){
+        $key=$f.Path.ToLowerInvariant(); $seen[$key]=$true
+        $rows.Add((ConvertTo-ProjectRow $f.Path $f.Location $script:projectIndex[$key] ''))
+    }
+    foreach($key in @($script:projectIndex.Keys)){
+        if($seen.ContainsKey($key)){continue}
+        $r=$script:projectIndex[$key]
+        if(-not $online -and ([string]$r.Location -ne 'Active (C:)')){ $rows.Add((ConvertTo-ProjectRow $r.Path $r.Location $r 'Drive offline (last scan)')) }
+        elseif([string]$r.Location -eq 'Active (C:)'){ $rows.Add((ConvertTo-ProjectRow $r.Path $r.Location $r 'Not found now (moved, renamed or removed)')) }
+    }
+    $list=$rows.ToArray()   # not @(): PS 5.1 binder bug with generic lists
+    if($term){$list=@($list | Where-Object { ((@($_.PSObject.Properties | ForEach-Object {[string]$_.Value})) -join ' ').IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -ge 0 })}
+    Fill-Grid $projectsGrid $list @('Name','Location','Status','Types','Branch','Git','SizeMB','SourceMB','DependenciesMB','GitMB','LastActivity','Path')
+    foreach($row in $projectsGrid.Rows){
+        $g=[string]$row.Cells['Git'].Value; $s=[string]$row.Cells['Status'].Value
+        if($g -and $g -ne 'Clean' -and $g -ne 'No Git'){$row.Cells['Git'].Style.ForeColor=[Drawing.Color]::DarkOrange}
+        if($s -match 'offline|Not found|failed'){$row.DefaultCellStyle.ForeColor=[Drawing.Color]::Gray}
+        elseif($s -match 'Inactive'){$row.Cells['Status'].Style.ForeColor=[Drawing.Color]::SteelBlue}
+    }
+    $when=if($script:projectIndexTime){try{([datetime]$script:projectIndexTime).ToString('yyyy-MM-dd HH:mm')}catch{$script:projectIndexTime}}else{'never'}
+    $projectInfo.Text="$($list.Count) project(s) | last scan: $when | external drive $(if($online){'online'}else{'offline: external projects shown from last scan'})"
+}
+function ConvertTo-ProjectRow([string]$path,[string]$location,$r,[string]$state){
+    if(-not $state){
+        if($null -eq $r){$state='Not scanned'}
+        elseif(Get-Prop $r 'ScanError'){$state='Scan failed'}
+        elseif(Get-Prop $r 'Inactive'){$state='Inactive'}
+        else{$state='Active'}
+    }
+    [pscustomobject]@{
+        Name=(Split-Path -Leaf $path); Location=$location; Status=$state
+        Types=[string](Get-Prop $r 'Types'); Branch=[string](Get-Prop $r 'GitBranch'); Git=[string](Get-Prop $r 'GitState')
+        SizeMB=(MB (Get-Prop $r 'TotalBytes')); SourceMB=(MB (Get-Prop $r 'SourceBytes')); DependenciesMB=(MB (Get-Prop $r 'GeneratedBytes')); GitMB=(MB (Get-Prop $r 'GitBytes'))
+        LastActivity=[string](Get-Prop $r 'LastActivity'); Path=$path
+    }
 }
 function Selected-Project {
+    if([string]$projectView.SelectedItem -ne 'Projects'){throw 'Switch Show to Projects and select a project.'}
     if($projectsGrid.SelectedRows.Count -ne 1){throw 'Select one project first.'}
     $p=[string]$projectsGrid.SelectedRows[0].Cells['Path'].Value
+    $loc=[string]$projectsGrid.SelectedRows[0].Cells['Location'].Value
     Assert-ExternalPath $p
-    if(-not (Test-Path -LiteralPath $p -PathType Container)){throw 'Project unavailable.'}
-    return $p
+    if(-not (Test-Path -LiteralPath $p -PathType Container)){throw 'Project unavailable (offline drive or moved).'}
+    [pscustomobject]@{Path=$p;Location=$loc;Name=(Split-Path -Leaf $p)}
 }
-function Open-ProjectCode { $p=Selected-Project; $exe=(Get-Command code.cmd -ErrorAction Stop).Source; & $exe $p }
+function Selected-Archive {
+    if([string]$projectView.SelectedItem -ne 'Archives'){throw 'Switch Show to Archives and select an archive record.'}
+    if($projectsGrid.SelectedRows.Count -ne 1){throw 'Select one archive record first.'}
+    Read-ArchiveManifest ([string]$projectsGrid.SelectedRows[0].Cells['Id'].Value)
+}
+function Open-ProjectCode { $p=(Selected-Project).Path; $exe=(Get-Command code.cmd -ErrorAction Stop).Source; & $exe $p }
+function PM-Command([string]$args2){ '& '+(Quote-PS (Join-Path $engine 'Project-Manager.ps1'))+' '+$args2 }
+function Scan-Projects { Start-Task 'Scan projects (read-only)' (PM-Command '-Action Scan') { $tabs.SelectedTab=$projectsTab } }
+function Show-ProjectDetails {
+    $p=Selected-Project
+    $r=$script:projectIndex[$p.Path.ToLowerInvariant()]
+    if($null -eq $r){throw 'Not scanned yet. Click Scan projects first.'}
+    $lines=New-Object 'System.Collections.Generic.List[string]'
+    $lines.Add("$($r.Name)  |  $($r.Location)"); $lines.Add($r.Path); $lines.Add('')
+    $lines.Add("Type: $($r.Types)   Package manager: $($r.PackageManager)   Lockfiles: $($r.Lockfiles)")
+    if(Get-Prop $r 'UnityVersion'){$lines.Add("Unity editor: $($r.UnityVersion)")}
+    $lines.Add("Git: $($r.GitState)   Branch: $($r.GitBranch)")
+    if(Get-Prop $r 'GitError'){$lines.Add("Git error: $($r.GitError)")}
+    $lines.Add(''); $lines.Add("Total $(Format-Bytes $r.TotalBytes) in $($r.FileCount) files")
+    $lines.Add("  Source and project files: $(Format-Bytes $r.SourceBytes)")
+    $lines.Add("  Dependencies / generated: $(Format-Bytes $r.GeneratedBytes)")
+    $lines.Add("  Git history (.git): $(Format-Bytes $r.GitBytes)")
+    foreach($g in @($r.GeneratedDirs)){ if($null -ne $g){ $lines.Add("     $($g.Path)  [$($g.Kind)]  $(Format-Bytes $g.Bytes)") } }
+    $lines.Add(''); $lines.Add("Last activity: $($r.LastActivity)   Inactive (> $((Get-PccSettings).InactiveDays) days): $($r.Inactive)")
+    if(@($r.Sensitive).Count){$lines.Add("Credential/database-like files (kept, never deleted by cleanup): $(@($r.Sensitive) -join ', ')")}
+    if(@($r.LinksInSource).Count){$lines.Add("Links inside project files: $(@($r.LinksInSource) -join ', ')")}
+    if([int]$r.LongPaths){$lines.Add("Long paths (248+ chars): $($r.LongPaths)")}
+    $lines.Add(''); $lines.Add("Scanned: $($r.ScannedAt). Sizes are logical bytes; hard links (pnpm) may be counted more than once.")
+    Show-TextDialog "Project details: $($r.Name)" ($lines -join "`r`n") | Out-Null
+}
+# Scrollable read-only text dialog; optional checkbox and typed confirmation.
+function Show-TextDialog([string]$title,[string]$text,[string]$okText='',[string]$checkText='',[string]$typeToConfirm=''){
+    $d=New-Object Windows.Forms.Form; $d.Text=$title; $d.Size=New-Object Drawing.Size(900,620); $d.StartPosition='CenterParent'; $d.Font=$font; $d.MinimizeBox=$false
+    $box=New-Object Windows.Forms.TextBox; $box.Multiline=$true; $box.ReadOnly=$true; $box.ScrollBars='Both'; $box.WordWrap=$true; $box.Dock='Fill'; $box.Font=New-Object Drawing.Font('Consolas',10); $box.BackColor=[Drawing.Color]::White; $box.Text=$text
+    $bar=Panel-Flow; $bar.Dock='Bottom'
+    $check=$null; $typed=$null
+    if($checkText){$check=New-Object Windows.Forms.CheckBox; $check.Text=$checkText; $check.AutoSize=$true; $check.Margin=New-Object Windows.Forms.Padding(8,12,8,4); $bar.Controls.Add($check)}
+    if($typeToConfirm){$bar.Controls.Add((Text-Label "Type $typeToConfirm to confirm")); $typed=Box-Input $bar 220}
+    $ok=$null
+    if($okText){$ok=New-Object Windows.Forms.Button; $ok.Text=$okText; $ok.AutoSize=$true; $ok.MinimumSize=New-Object Drawing.Size(140,34); $ok.DialogResult='OK'; $bar.Controls.Add($ok)}
+    $cancel=New-Object Windows.Forms.Button; $cancel.Text=$(if($okText){'Cancel'}else{'Close'}); $cancel.AutoSize=$true; $cancel.MinimumSize=New-Object Drawing.Size(110,34); $cancel.DialogResult='Cancel'; $bar.Controls.Add($cancel); $d.CancelButton=$cancel
+    if($ok -and $typed){ $ok.Enabled=$false; $typed.Tag=@{Ok=$ok;Expected=$typeToConfirm}; $typed.Add_TextChanged({param($s,$e) $s.Tag.Ok.Enabled=($s.Text -ceq $s.Tag.Expected)}) }
+    $d.Controls.Add($box); $d.Controls.Add($bar)
+    try{
+        $res=$d.ShowDialog($form)
+        [pscustomobject]@{OK=($res -eq [Windows.Forms.DialogResult]::OK);Checked=$(if($check){$check.Checked}else{$false})}
+    }finally{$d.Dispose()}
+}
+function Format-Preflight($pre){
+    $l=New-Object 'System.Collections.Generic.List[string]'
+    $l.Add("Project:      $($pre.ProjectPath)"); $l.Add("Archive to:   $($pre.ArchivePath)")
+    $l.Add("Size:         $(Format-Bytes $pre.TotalBytes) in $($pre.FileCount) files; $(Format-Bytes $pre.ArchiveBytes) will be copied")
+    $l.Add("Free on archive drive: $(Format-Bytes $pre.FreeBytes)")
+    $l.Add("Git:          $($pre.Report.GitState)$(if($pre.Report.GitBranch){' on '+$pre.Report.GitBranch})")
+    $l.Add('')
+    if(@($pre.Blockers).Count){$l.Add('CANNOT ARCHIVE:'); foreach($b in $pre.Blockers){$l.Add("  x $b")}; $l.Add('')}
+    if(@($pre.Warnings).Count){$l.Add('Please review:'); foreach($w in $pre.Warnings){$l.Add("  ! $w")}; $l.Add('')}
+    $l.Add('What happens: every file is copied to a staging folder on the external drive while computing SHA-256,')
+    $l.Add('then re-read and verified, then the staging folder is renamed. The project on C: is NOT modified.')
+    $l.Add('Removing the C: copy is a separate step with its own re-verification and confirmation.')
+    $l -join "`r`n"
+}
+function Start-ArchivePreflight {
+    $p=Selected-Project
+    if($p.Location -ne 'Active (C:)'){throw 'Only active projects on C: can be archived. External projects are already on the external drive.'}
+    $exclude=Ask "Leave regeneratable dependency folders (node_modules, .venv, Unity Library) out of the archive?`r`n`r`nYes = smaller, faster archive; only folders with a lockfile are left out, and they must be reinstalled after restore.`r`nNo = archive everything exactly as it is."
+    $flag=$(if($exclude){' -ExcludeDependencies'}else{''})
+    Start-Task "Archive preflight: $($p.Name) (read-only)" (PM-Command ('-Action Preflight -Path '+(Quote-PS $p.Path)+$flag+' -ResultFolder __TASK_FOLDER__')) {
+        param($folder)
+        $pre=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $folder 'Preflight.json') -Raw)
+        $text=Format-Preflight $pre
+        if(@($pre.Blockers).Count){ Show-TextDialog 'Archive not possible' $text | Out-Null; return }
+        $answer=Show-TextDialog "Archive $($pre.ProjectName)?" $text 'Archive (copy + verify)' 'I have reviewed the warnings above'
+        if(-not $answer.OK){ $status.Text='Archive cancelled. Nothing was changed.'; return }
+        if(@($pre.Warnings).Count -and -not $answer.Checked){ Alert 'Tick the review box to confirm you read the warnings. Nothing was changed.'; return }
+        $excl=$(if(@($pre.Excluded).Count){' -ExcludeDependencies'}else{''})
+        Start-Task "Archive $($pre.ProjectName) to external drive" (PM-Command ('-Action Archive -Path '+(Quote-PS $pre.ProjectPath)+$excl+' -ResultFolder __TASK_FOLDER__')) {
+            param($f2)
+            $m=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $f2 'Archive.json') -Raw)
+            $projectView.SelectedIndex=1; Refresh-Projects; $tabs.SelectedTab=$projectsTab
+            Alert "Archive VERIFIED: $($m.FileCount) files at`r`n$($m.ArchivePath)`r`n`r`nThe project is still on C:. To free the space, select it under Show: Archives and click 'Remove local copy...'."
+        } 'Cancelling leaves the project on C: untouched. A partial .pcc-staging folder may remain on the external drive and is reported in the archive record.'
+    }
+}
+function Start-RemoveSource {
+    $m=Selected-Archive
+    if($m.Status -ne 'Verified'){throw "This archive is '$($m.Status)'. Only verified archives allow removing the local copy."}
+    if($m.SourceRemoved){throw 'The local copy was already removed.'}
+    if(-not (Test-ExternalDrive -NoCache)){throw 'Connect the external drive: the archive must be re-verified before anything is deleted.'}
+    $text=@(
+        "Project on C::     $($m.SourcePath)"
+        "Verified archive:  $($m.ArchivePath)  ($($m.FileCount) files, $(Format-Bytes $m.TotalBytes))"
+        "Archived:          $($m.Completed)"
+        ''
+        'Before deleting, the engine will:'
+        '  1. re-read every archived file and compare its SHA-256 with the manifest;'
+        '  2. rename the C: folder to .pcc-deleting-... (this fails if any program, terminal or editor'
+        '     is using it, so nothing can change it during removal);'
+        '  3. re-hash every C: file and require an exact match with the archive (content, names, case),'
+        '     and check that excluded dependency folders have not changed since archiving.'
+        'If any check fails, the folder is renamed back and NOTHING is deleted.'
+        ''
+        'Extra safety (recommended): safely eject and reconnect the external drive before this step,'
+        'so the verification reads the archive from the disk itself, not from the Windows cache.'
+        ''
+        'Deletion is PERMANENT (not the Recycle Bin): the verified archive is the backup.'
+        $(if(@($m.ExcludedDirectories).Count){"Excluded dependency folders (NOT in the archive, will be deleted): $(@($m.ExcludedDirectories) -join ', '). Reinstall them from lockfiles after restoring."}else{'Nothing was excluded from the archive.'})
+        ''
+        'Close VS Code, terminals, servers and Unity for this project first.'
+    ) -join "`r`n"
+    $answer=Show-TextDialog "Remove local copy of $($m.ProjectName)?" $text 'Verify and delete local copy' '' $m.ProjectName
+    if(-not $answer.OK){ $status.Text='Removal cancelled. Nothing was changed.'; return }
+    Start-Task "Remove local copy: $($m.ProjectName)" (PM-Command ('-Action RemoveSource -ArchiveId '+(Quote-PS $m.Id)+' -ConfirmName '+(Quote-PS $m.ProjectName)+' -ResultFolder __TASK_FOLDER__')) {
+        param($f) Alert 'Local copy removed after full verification. The archive remains on the external drive.'
+    } 'Cancelling during verification is safe. Cancelling during deletion leaves a partially deleted C: folder; the verified archive is unaffected.'
+}
+function Start-ProjectRestore {
+    $view=[string]$projectView.SelectedItem
+    if($view -eq 'Archives'){
+        $m=Selected-Archive
+        if($m.Status -ne 'Verified'){throw "This archive is '$($m.Status)' and cannot be restored by the application."}
+        $target=Join-Path (Get-PccSettings).RestoreRoot $m.ProjectName
+        if(-not (Ask "Restore $($m.ProjectName) to`r`n$target ?`r`n`r`nFiles are copied and verified against the archive manifest (SHA-256). Existing folders are never overwritten. The archive stays on the external drive.")){return}
+        Start-Task "Restore $($m.ProjectName) to C:" (PM-Command ('-Action Restore -ArchiveId '+(Quote-PS $m.Id)+' -ResultFolder __TASK_FOLDER__')) { param($f) $projectView.SelectedIndex=0; Refresh-Projects; Alert 'Restore verified. Recreate dependencies with the project''s own package manager (Restore dependencies).' } 'Cancelling leaves a partial .pcc-staging folder under the restore root; the archive is unaffected.'
+    } else {
+        $p=Selected-Project
+        if($p.Location -eq 'Active (C:)'){throw 'This project is already on C:. Select an external project, or switch Show to Archives.'}
+        $target=Join-Path (Get-PccSettings).RestoreRoot $p.Name
+        if(-not (Ask "Copy $($p.Path) to`r`n$target ?`r`n`r`nThe copy is verified with SHA-256. The external folder is kept unchanged. Existing folders are never overwritten.")){return}
+        Start-Task "Copy $($p.Name) to C:" (PM-Command ('-Action Restore -Path '+(Quote-PS $p.Path)+' -ResultFolder __TASK_FOLDER__')) { param($f) Refresh-Projects; Alert 'Copy verified. The external folder was kept.' } 'Cancelling leaves a partial .pcc-staging folder under the restore root; the source is unaffected.'
+    }
+}
+function Start-ArchiveVerify {
+    $m=Selected-Archive
+    Start-Task "Verify archive $($m.ProjectName) (read-only)" (PM-Command ('-Action Verify -ArchiveId '+(Quote-PS $m.Id)))
+}
 function New-ProjectFolder {
     $d=New-Object Windows.Forms.Form; $d.Text='New local project folder'; $d.Size=New-Object Drawing.Size(460,160); $d.StartPosition='CenterParent'
     $p=Panel-Flow; $p.Dock='Fill'; $d.Controls.Add($p); $p.Controls.Add((Text-Label 'Folder name'))
@@ -564,13 +795,18 @@ function New-ProjectFolder {
     try { if($d.ShowDialog($form) -ne 'OK'){return}; $n=$name.Text.Trim(); if($n -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$'){throw 'Use 1-80 letters, numbers, underscores or hyphens.'}; $target=Join-Path 'C:\Development\ActiveProjects' $n; New-Item -ItemType Directory -Path 'C:\Development\ActiveProjects' -Force | Out-Null; New-Item -ItemType Directory -Path $target -ErrorAction Stop | Out-Null; Refresh-Projects } finally {$d.Dispose()}
 }
 function Restore-ProjectDependencies {
-    $p=Selected-Project
+    $p=(Selected-Project).Path
     $expected=Get-ExpectedPaths
     foreach($k in $expected.Keys){if([Environment]::GetEnvironmentVariable($k,'Process') -ne $expected[$k]){throw 'First use Development > Set offline-safe C: paths and restart other tools.'}}
-    if($p -match '^D:\\'){throw 'Restore on an active local copy under C: to avoid disconnecting a running package installation.'}
-    if((Test-Path -LiteralPath (Join-Path $p 'uv.lock')) -and (Test-Path -LiteralPath (Join-Path $p 'pyproject.toml'))){$cmd='& uv sync --locked';$tool='uv sync --locked'}
-    elseif((Test-Path -LiteralPath (Join-Path $p 'package-lock.json')) -and (Test-Path -LiteralPath (Join-Path $p 'package.json'))){$cmd='& npm.cmd ci';$tool='npm ci (replaces node_modules)'}
-    else{throw 'No supported lockfile at project root. Supported: uv.lock or package-lock.json.'}
+    if($p -notmatch '^C:\\'){throw 'Restore on an active local copy under C: to avoid disconnecting a running package installation.'}
+    # The project's own package manager is always used (never converted).
+    $has={param($n) Test-Path -LiteralPath (Join-Path $p $n) -PathType Leaf}
+    if((& $has 'uv.lock') -and (& $has 'pyproject.toml')){$cmd='& uv sync --locked';$tool='uv sync --locked'}
+    elseif((& $has 'pnpm-lock.yaml') -and (& $has 'package.json')){
+        if(-not (Get-Command pnpm.cmd -ErrorAction SilentlyContinue)){throw 'This project uses pnpm, but pnpm.cmd is not on PATH for this dashboard. Restart the dashboard after installing pnpm.'}
+        $cmd='& pnpm.cmd install --frozen-lockfile';$tool='pnpm install --frozen-lockfile'}
+    elseif((& $has 'package-lock.json') -and (& $has 'package.json')){$cmd='& npm.cmd ci';$tool='npm ci (replaces node_modules)'}
+    else{throw 'No supported lockfile at project root. Supported: uv.lock, pnpm-lock.yaml or package-lock.json. Yarn/Bun/other projects: use their documented commands.'}
     if(-not (Ask "Run $tool in $p ? This can download packages, modify the local environment and execute package build/install scripts. Proceed only for trusted projects.")){return}
     Start-Task "Restore dependencies: $p" ('Set-Location -LiteralPath '+(Quote-PS $p)+'; '+$cmd+'; if($LASTEXITCODE -ne 0){throw "Dependency restore failed: $LASTEXITCODE"}')
 }
@@ -583,7 +819,11 @@ function Refresh-DevTools {
 }
 function Refresh-All {
     Require-Drive
-    $driveLabels['D'].Text="D: Seagate | Offline or not recognized"; $driveBars['D'].Value=0
+    $ext=(Get-PccSettings).ExternalDrive
+    $offline="D: $($ext.Label) | Offline or not recognized"
+    if(-not $ext.VolumeGuid){$offline+="`r`nNot registered: Overview > Register external drive"}
+    elseif(-not (Test-ExternalDrive)){ $elsewhere=Find-ExternalDrive; if($elsewhere -and $elsewhere.Letter -ne 'D'){$offline="D: $($ext.Label) | connected as $($elsewhere.Letter): instead of D:`r`nAssign D: in Disk Management to use it"} }
+    $driveLabels['D'].Text=$offline; $driveBars['D'].Value=0
     foreach($d in @(Get-DriveSnapshot)){
         $used=[math]::Round($d.UsedBytes/1GB,2);$free=[math]::Round($d.FreeBytes/1GB,2)
         $percent=if($d.TotalBytes -gt 0){[int][math]::Round(100*$d.UsedBytes/$d.TotalBytes)}else{0}
@@ -628,6 +868,83 @@ function Cleanup-Action([bool]$apply){
     if($apply){$cmd+=' -Apply -Confirm:$false -DashboardConfirmed'}
     Start-Task $(if($apply){'Cleanup deletion'}else{'Cleanup preview'}) $cmd
 }
+# ---- Help & Documentation ------------------------------------------------
+$script:helpSections=@(); $script:helpShown=@(); $script:helpCurrent=$null
+function Load-Help {
+    try { $script:helpSections=@(Read-Handbook) } catch { $script:helpSections=@(); $helpView.Text="Handbook unavailable: $($_.Exception.Message)" }
+    Filter-Help
+}
+function Filter-Help {
+    $script:helpShown=@(Find-HandbookSections $script:helpSections $helpSearch.Text.Trim())
+    $helpList.BeginUpdate()
+    try { $helpList.Items.Clear(); foreach($s in $script:helpShown){[void]$helpList.Items.Add($s.Display)} } finally { $helpList.EndUpdate() }
+    $helpCount.Text=if($helpSearch.Text.Trim()){"$($script:helpShown.Count) matching section(s)"}else{"$($script:helpShown.Count) sections"}
+    if($script:helpShown.Count){$helpList.SelectedIndex=0}else{$helpView.Clear();$helpCmds.Items.Clear()}
+}
+function Add-HelpText([string]$text,[float]$size=10,[Drawing.FontStyle]$style='Regular',[string]$family='Segoe UI',$back=$null){
+    $helpView.SelectionStart=$helpView.TextLength; $helpView.SelectionLength=0
+    $helpView.SelectionFont=New-Object Drawing.Font($family,$size,$style)
+    $helpView.SelectionBackColor=if($back){$back}else{[Drawing.Color]::White}
+    $helpView.AppendText($text)
+}
+function Show-HelpSection($s){
+    $script:helpCurrent=$s
+    $helpView.SuspendLayout(); $helpView.Clear()
+    $codeBack=[Drawing.Color]::FromArgb(236,240,245)
+    if($s.Level -eq 3 -and $s.Parent){ Add-HelpText ($s.Parent+"`n") 9 'Regular' }
+    Add-HelpText ($s.Title+"`n`n") 16 'Bold'
+    $inCode=$false
+    foreach($line in $s.Lines){
+        if($line -match '^```'){ $inCode=-not $inCode; if(-not $inCode){Add-HelpText "`n"}; continue }
+        if($inCode){ Add-HelpText ('  '+$line+"`n") 9.5 'Regular' 'Consolas' $codeBack; continue }
+        if($line -match '^\|\s*-'){ continue }   # table separator row
+        if($line -match '^\|(.+)\|\s*$'){
+            $cells=@($Matches[1] -split '\|' | ForEach-Object { ConvertTo-PlainInline $_.Trim() })
+            Add-HelpText ('  - '+$cells[0]) 10 'Bold'
+            if($cells.Count -gt 1){ Add-HelpText ('  >  '+(($cells | Select-Object -Skip 1) -join '  |  ')) }
+            Add-HelpText "`n"; continue
+        }
+        Add-HelpText ((ConvertTo-PlainInline $line)+"`n")
+    }
+    # Highlight search words.
+    foreach($w in @($helpSearch.Text.Trim() -split '\s+' | Where-Object { $_.Length -ge 2 })){
+        $i=0
+        while(($i=$helpView.Find($w,$i,[Windows.Forms.RichTextBoxFinds]::None)) -ge 0){ $helpView.SelectionBackColor=[Drawing.Color]::Gold; $i+=$w.Length }
+    }
+    $helpView.SelectionStart=0; $helpView.ScrollToCaret(); $helpView.ResumeLayout()
+    $helpCmds.Items.Clear()
+    foreach($c in $s.Code){ $first=($c -split "`r?`n" | Where-Object { $_ -match '\S' -and $_ -notmatch '^\s*#' } | Select-Object -First 1); if(-not $first){$first=($c -split "`r?`n")[0]}; [void]$helpCmds.Items.Add($first) }
+    if($helpCmds.Items.Count){$helpCmds.SelectedIndex=0}
+}
+function Copy-HelpCommand {
+    if(-not $script:helpCurrent -or $helpCmds.SelectedIndex -lt 0){throw 'This section has no commands.'}
+    [Windows.Forms.Clipboard]::SetText($script:helpCurrent.Code[$helpCmds.SelectedIndex])
+    $status.Text='Command copied. Review it and replace example names before running it in a terminal.'
+}
+function Show-Help([string]$topic){
+    if(-not $script:helpSections.Count){Load-Help}
+    if($helpSearch.Text){$helpSearch.Text=''}
+    $s=Find-HelpSection $script:helpSections $topic
+    $tabs.SelectedTab=$helpTab
+    if($s){ for($i=0;$i -lt $script:helpShown.Count;$i++){ if($script:helpShown[$i] -eq $s){$helpList.SelectedIndex=$i;break} } }
+}
+function Show-ContextHelp { $name=[string]$tabs.SelectedTab.Text; if($name -eq 'Projects' -and [string]$projectView.SelectedItem -eq 'Archives'){$name='Archives'}; Show-Help $name }
+$helpList.Add_SelectedIndexChanged({ try{ if($helpList.SelectedIndex -ge 0 -and $helpList.SelectedIndex -lt $script:helpShown.Count){Show-HelpSection $script:helpShown[$helpList.SelectedIndex]} }catch{$status.Text=$_.Exception.Message} })
+$helpSearch.Add_TextChanged({ try{ Filter-Help }catch{$status.Text=$_.Exception.Message} })
+# ---- External drive registration ------------------------------------------
+function Register-ExternalDrive {
+    $s=Get-PccSettings; $letter=$s.ExternalDrive.Letter
+    $id=Get-VolumeIdentity $letter
+    if($null -eq $id){throw "No volume is mounted as ${letter}: right now. Connect the external drive first."}
+    $known=if($s.ExternalDrive.VolumeGuid){"Currently registered: volume {$($s.ExternalDrive.VolumeGuid)}, serial $($s.ExternalDrive.SerialNumber)."}else{'No drive is registered yet (the label/size rule is used).'}
+    $msg="Register this volume as your external archive drive?`r`n`r`n${letter}:  label '$($id.Label)', $($id.FileSystem), $([math]::Round($id.TotalBytes/1GB)) GiB`r`nVolume {$($id.VolumeGuid)}, serial $($id.SerialNumber)`r`n`r`n$known`r`n`r`nAfter registering, any other device that receives ${letter}: is treated as offline. Only confirm if this is your Seagate drive."
+    if(-not (Ask $msg)){return}
+    $s.ExternalDrive.VolumeGuid=$id.VolumeGuid; $s.ExternalDrive.SerialNumber=$id.SerialNumber; $s.ExternalDrive.Label=$id.Label
+    Save-PccSettings $s
+    $script:ExternalCache=$null
+    Refresh-All
+    Alert 'External drive registered. Settings saved to Configuration\Settings.json.'
+}
 function New-Shortcut {
     $desktop=[Environment]::GetFolderPath('DesktopDirectory')
     $path=Join-Path $desktop 'PC Control Center.lnk'
@@ -643,34 +960,12 @@ $reportPick.Add_SelectedIndexChanged({
     try { if($script:refreshingReports){return}; if($reportPick.SelectedIndex -ge 0 -and $reportPick.SelectedIndex -lt $script:reports.Count){$script:selectedAudit=$script:reports[$reportPick.SelectedIndex].FullName;Refresh-ReportGrid} }catch{$status.Text=$_.Exception.Message}
 })
 $compareTo.Add_SelectedIndexChanged({if(-not $script:refreshingReports){Update-AuditNameInput}})
+$projectView.Add_SelectedIndexChanged({try{Refresh-Projects}catch{$status.Text=$_.Exception.Message}})
+$projectFilter.Add_TextChanged({try{Refresh-Projects}catch{$status.Text=$_.Exception.Message}})
 $viewPick.Add_SelectedIndexChanged({try{Refresh-ReportGrid}catch{$status.Text=$_.Exception.Message}})
 $filter.Add_TextChanged({try{Refresh-ReportGrid}catch{$status.Text=$_.Exception.Message}})
 $timer=New-Object Windows.Forms.Timer; $timer.Interval=1200
-function Read-TaskLog([string]$path){
-    if($path -and (Test-Path -LiteralPath $path)){try{(Get-Content -LiteralPath $path -Tail 220 -ErrorAction Stop) -join "`r`n"}catch{''}}else{''}
-}
-# Never discard non-routine or unparseable stderr. Raw logs remain unchanged.
-function Read-TaskErrors([string]$path){
-    if(-not $path -or -not (Test-Path -LiteralPath $path)){return ''}
-    try {
-        $raw=Get-Content -LiteralPath $path -Raw -ErrorAction Stop
-        if([string]::IsNullOrWhiteSpace($raw)){return ''}
-        if($raw -match '^#< CLIXML\s*'){
-            $xmlText=$raw -replace '^#< CLIXML\s*',''
-            try {
-                $doc=New-Object System.Xml.XmlDocument
-                $doc.XmlResolver=$null
-                $doc.LoadXml($xmlText)
-                if($doc.DocumentType -or $doc.DocumentElement.LocalName -ne 'Objs'){return $raw}
-                $records=@($doc.DocumentElement.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element })
-                $other=@($records | Where-Object { $_.GetAttribute('S') -notin @('progress','information') })
-                if($records.Count -gt 0 -and $other.Count -eq 0){return ''}
-            } catch { }
-        }
-        # Preserve text, error records, warnings and mixed or incomplete XML.
-        return $raw
-    } catch { return '' }
-}
+# Read-TaskLog / Read-TaskErrors / Get-WorkerOutcome: Engine\Worker.ps1.
 $timer.Add_Tick({
     if($null -eq $script:task){return}
     try{
@@ -681,7 +976,7 @@ $timer.Add_Tick({
             if($message -and $activity.Text -ne $message){$activity.Text=$message;$activity.SelectionStart=$activity.TextLength;$activity.ScrollToCaret()}
         }
         if($t.Process.HasExited){
-            $code=$null; $workerResult=$null
+            $code=$null; $outcome=$null
             if($t.Elevated){
                 $result='Console closed. Review its original output and optimization logs to verify success.'
             }else{
@@ -690,29 +985,44 @@ $timer.Add_Tick({
                 $message=Read-TaskLog $t.Output; $errors=Read-TaskErrors $t.Error
                 if($errors){$message+="`r`n`r`n--- STDERR (review) ---`r`n$errors"}
                 $activity.Text=$message
-                if(Test-Path -LiteralPath $t.Completion){
-                    try {
-                        $rawCode=(Get-Content -LiteralPath $t.Completion -Raw -ErrorAction Stop).Trim()
-                        if($rawCode -match '^[01]$'){$workerResult=[int]$rawCode}
-                    }catch{ }
-                }
-                if(($null -ne $code -and $code -ne 0) -or $workerResult -eq 1){
-                    $result="Operation failed or was cancelled (process exit: $code; worker result: $workerResult). Review output."
-                }elseif($workerResult -eq 0){
-                    $result='Operation finished (worker confirmed success). Review output for details.'
-                    if($errors){$result+=' Standard error contains additional diagnostics.'}
-                }else{
-                    $result='Operation ended, but completion could not be verified. Review the saved output and logs before retrying.'
+                $outcome=Get-WorkerOutcome $code $t.Completion ([bool]$t.Cancelled)
+                $result=switch($outcome.Outcome){
+                    'Cancelled' {'CANCELLED by you. The operation was stopped before it finished; review the output for what was completed.'}
+                    'Failed'    {"FAILED (process exit: $($outcome.ExitCode); worker result: $($outcome.WorkerResult)). Review the error above."}
+                    'Succeeded' {'SUCCEEDED (worker confirmed). Review output for details.' + $(if($errors){' Standard error contains additional diagnostics.'}else{''})}
+                    default     {'Operation ended, but completion could not be verified. Review the saved output and logs before retrying.'}
                 }
             }
             $activity.AppendText("`r`n`r`n$result`r`nRecords: $($t.Folder)")
             $t.Process.Dispose(); $script:task=$null; Set-Busy $false; $status.Text=$result
             try{Refresh-All}catch{$status.Text="Operation ended; refresh failed: $($_.Exception.Message)"}
+            if($null -ne $outcome -and $outcome.Outcome -eq 'Succeeded' -and $t.OnSuccess){
+                try{ & $t.OnSuccess $t.Folder }catch{ Alert $_.Exception.Message }
+            }
         }
     }catch{$status.Text="Activity monitor: $($_.Exception.Message)"}
 })
-$form.Add_FormClosing({param($sender,$eventArgs) if($null -ne $script:task){$eventArgs.Cancel=$true;Alert 'An operation is still running. Wait until it finishes to avoid interrupting an installation or cleanup.'}})
+$form.Add_FormClosing({param($sender,$eventArgs) if($null -ne $script:task){$eventArgs.Cancel=$true;Alert 'An operation is still running. Wait until it finishes, or use Activity > Cancel operation.'}})
+$form.Add_KeyDown({param($sender,$e) if($e.KeyCode -eq 'F1'){ $e.Handled=$true; try{ Show-ContextHelp }catch{ $status.Text=$_.Exception.Message } } })
 try { Refresh-All } catch { $status.Text="Initial refresh failed: $($_.Exception.Message)"; Alert $status.Text }
+try { Load-Help } catch { $status.Text="Help unavailable: $($_.Exception.Message)" }
 $timer.Start()
+# Automated UI smoke test (Tests\Smoke-Dashboard.ps1): exercises read-only
+# views after the form is shown, writes a result file and closes.
+if($env:PCC_SMOKE_RESULT){
+    $form.Add_Shown({
+        $lines=New-Object 'System.Collections.Generic.List[string]'
+        foreach($t in $tabs.TabPages){
+            try{ $tabs.SelectedTab=$t; [Windows.Forms.Application]::DoEvents(); Show-ContextHelp; $lines.Add("HELP OK $($t.Text) -> $($script:helpCurrent.Title)") }catch{ $lines.Add("HELP FAIL $($t.Text): $($_.Exception.Message)") }
+        }
+        foreach($v in @('Projects','Archives')){ try{ $projectView.SelectedItem=$v; Refresh-Projects; $lines.Add("VIEW OK $v rows=$($projectsGrid.Rows.Count)") }catch{ $lines.Add("VIEW FAIL $v $($_.Exception.Message)") } }
+        foreach($v in @($viewPick.Items)){ try{ $viewPick.SelectedItem=$v; $lines.Add("REPORT OK $v rows=$($reportGrid.Rows.Count)") }catch{ $lines.Add("REPORT FAIL $v $($_.Exception.Message)") } }
+        foreach($k in @('Drives','Apps','Folders')){ try{ if($script:reports.Count -ge 2){Compare-Audits $k; $lines.Add("COMPARE OK $k rows=$($historyGrid.Rows.Count)")} }catch{ $lines.Add("COMPARE FAIL $k $($_.Exception.Message)") } }
+        try{ $helpSearch.Text='pnpm store'; $lines.Add("SEARCH OK matches=$($script:helpShown.Count) cmds=$($helpCmds.Items.Count)") }catch{ $lines.Add("SEARCH FAIL $($_.Exception.Message)") }
+        $lines.Add("STATUS $($status.Text)"); $lines.Add("DRIVE-D $($driveLabels['D'].Text -replace '\r?\n',' / ')")
+        [IO.File]::WriteAllLines($env:PCC_SMOKE_RESULT,$lines)
+        $timer.Stop(); $form.Close()
+    })
+}
 [void]$form.ShowDialog()
 $timer.Stop();$timer.Dispose();$form.Dispose()

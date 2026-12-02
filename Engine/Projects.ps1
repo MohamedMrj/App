@@ -35,6 +35,8 @@ function Invoke-NativeCapture([string]$File,[string[]]$Arguments,[int]$TimeoutSe
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+    # Keeps `git status` read-only: no opportunistic .git/index refresh writes.
+    $psi.EnvironmentVariables['GIT_OPTIONAL_LOCKS'] = '0'
     $p = [Diagnostics.Process]::Start($psi)
     $errTask = $p.StandardError.ReadToEndAsync()
     $out = $p.StandardOutput.ReadToEnd()
@@ -149,6 +151,9 @@ function Measure-ProjectTree([string]$Path) {
         LinksInSource=(New-Object 'System.Collections.Generic.List[string]'); LinksInGenerated=0
         LongPaths=(New-Object 'System.Collections.Generic.List[string]'); Unreadable=(New-Object 'System.Collections.Generic.List[string]')
         Sensitive=(New-Object 'System.Collections.Generic.List[string]')
+        # Archive-relevant problems, each tagged with the generated folder it
+        # sits in ('' = project files), so excluding that folder can clear it.
+        Problems=(New-Object 'System.Collections.Generic.List[object]'); MaxRelLength=0
     }
     # Per-kind totals: a local lookup feeding a list of records. A hashtable is
     # not exposed on the result: PS 5.1's binder fails ("Argument types do not
@@ -159,22 +164,28 @@ function Measure-ProjectTree([string]$Path) {
     $stack.Push(@{ Path=$root; Kind=$null; Rec=$null })
     while ($stack.Count) {
         $f = $stack.Pop()
+        $under = if ($null -eq $f.Rec) { '' } else { $f.Rec.Path }
         try { $entries = @((New-Object IO.DirectoryInfo $f.Path).EnumerateFileSystemInfos()) }
-        catch [IO.PathTooLongException] { $r.LongPaths.Add($f.Path); continue }
-        catch { $r.Unreadable.Add($f.Path + ' : ' + $_.Exception.InnerException.Message); continue }
+        catch [IO.PathTooLongException] { $r.LongPaths.Add($f.Path); $r.Problems.Add([pscustomobject]@{ Kind='LongPath'; Rel=$f.Path; Under=$under }); continue }
+        catch { $msg = Get-ErrorText $_; $r.Unreadable.Add($f.Path + ' : ' + $msg); $r.Problems.Add([pscustomobject]@{ Kind='Unreadable'; Rel=$f.Path; Under=$under }); continue }
         foreach ($e in $entries) {
             $full = $e.FullName
-            if ($full.Length -ge 248) { $r.LongPaths.Add($full) }
             $rel = $full.Substring($root.Length + 1)
+            if ($under -eq '') { if ($rel.Length -gt $r.MaxRelLength) { $r.MaxRelLength = $rel.Length } }
+            elseif ($rel.Length -gt $f.Rec.MaxRel) { $f.Rec.MaxRel = $rel.Length }
+            if ($full.Length -ge 248) { $r.LongPaths.Add($full); $r.Problems.Add([pscustomobject]@{ Kind='LongPath'; Rel=$rel; Under=$under }) }
+            # Win32 cannot open names ending in a dot or space through normal paths.
+            if ($e.Name.EndsWith('.') -or $e.Name.EndsWith(' ')) { $r.Problems.Add([pscustomobject]@{ Kind='BadName'; Rel=$rel; Under=$under }) }
             if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) {
                 if ($null -eq $f.Kind) { $r.LinksInSource.Add($rel) } else { $r.LinksInGenerated++ }
+                $r.Problems.Add([pscustomobject]@{ Kind='Link'; Rel=$rel; Under=$under })
                 continue
             }
             if ($e -is [IO.DirectoryInfo]) {
                 if ($null -eq $f.Kind) {
                     $kind = Get-GeneratedKind $e.Name $full $f.Path ($f.Path -eq $root) $isUnity
                     if ($kind) {
-                        $rec = [pscustomobject]@{ Path=$rel; Kind=$kind; Bytes=[long]0 }
+                        $rec = [pscustomobject]@{ Path=$rel; Kind=$kind; Bytes=[long]0; MaxRel=$rel.Length }
                         $r.GeneratedDirs.Add($rec)
                         $stack.Push(@{ Path=$full; Kind=$kind; Rec=$rec })
                         continue
@@ -203,6 +214,14 @@ function Measure-ProjectTree([string]$Path) {
     [pscustomobject]$r
 }
 
+# StrictMode-safe error text: many IO exceptions have no InnerException, and
+# under StrictMode 2 `$null.Message` throws and would hide the real error.
+function Get-ErrorText($Err) {
+    $ex = if ($Err -is [Management.Automation.ErrorRecord]) { $Err.Exception } else { $Err }
+    while ($null -ne $ex -and $ex -is [Management.Automation.MethodInvocationException] -and $null -ne $ex.InnerException) { $ex = $ex.InnerException }
+    if ($null -eq $ex) { return 'Unknown error' }
+    $ex.Message
+}
 # StrictMode-safe sum (Measure-Object returns nothing for empty input).
 function Get-Sum($Items,[string]$Property) {
     $t = [long]0
@@ -234,6 +253,7 @@ function Get-ProjectReport([string]$Path,[string]$Location,[int]$InactiveDays=90
         GeneratedDirs = $m.GeneratedDirs.ToArray()
         LastActivity = if ($lastUtc -eq [DateTime]::MinValue) { '' } else { $lastUtc.ToLocalTime().ToString('yyyy-MM-dd HH:mm') }
         Inactive = $inactive
+        Problems = $m.Problems.ToArray(); MaxRelLength = $m.MaxRelLength
         LinksInSource = $m.LinksInSource.ToArray(); LongPaths = $m.LongPaths.Count; Unreadable = $m.Unreadable.ToArray(); Sensitive = $m.Sensitive.ToArray()
         ScannedAt = (Get-Date).ToString('o')
     }
@@ -273,13 +293,16 @@ function Copy-FileHashed([string]$Source,[string]$Destination,[long]$ExpectedLen
     $sha = [Security.Cryptography.SHA256]::Create()
     $in = [IO.File]::Open($Source, 'Open', 'Read', 'Read')
     try {
-        $out = [IO.File]::Open($Destination, 'CreateNew', 'Write', 'None')
+        # Write-through + Flush($true): data must reach the device, not only the
+        # Windows cache, before the copy can be called verified.
+        $out = New-Object IO.FileStream($Destination, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 1048576, [IO.FileOptions]::WriteThrough)
         try {
             $buf = New-Object byte[] 1048576; $total = [long]0
             while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
                 [void]$sha.TransformBlock($buf, 0, $n, $null, 0); $out.Write($buf, 0, $n); $total += $n
             }
             [void]$sha.TransformFinalBlock($buf, 0, 0)
+            $out.Flush($true)
         } finally { $out.Dispose() }
     } finally { $in.Dispose() }
     if ($total -ne $ExpectedLength) { throw "Source changed while copying: $Source" }
@@ -300,7 +323,7 @@ function Get-TreeListing([string]$Root,[string[]]$Exclude=@()) {
     while ($stack.Count) {
         $p = $stack.Pop()
         try { $entries = @((New-Object IO.DirectoryInfo $p).EnumerateFileSystemInfos()) }
-        catch { throw "Cannot read folder '$p': $($_.Exception.InnerException.Message)" }
+        catch { throw "Cannot read folder '$p': $(Get-ErrorText $_)" }
         foreach ($e in $entries) {
             $rel = $e.FullName.Substring($root.Length + 1)
             if ($e.FullName.Length -ge 248) { throw "Path too long for safe copying (enable Windows long paths or shorten): $($e.FullName)" }
@@ -405,9 +428,22 @@ function Save-ArchiveManifest($Manifest) {
     }
 }
 
+# Archives may only be written to / trusted on the registered external NTFS
+# volume. The drive letter alone is never trusted.
+function Assert-ArchiveVolume([string]$Path,$Settings) {
+    $ext = $Settings.ExternalDrive
+    if (-not $ext.VolumeGuid) { throw 'Register the external drive first (Overview > Register external drive). Archives are only written to a registered drive.' }
+    $full = [IO.Path]::GetFullPath($Path)
+    if ($full.Substring(0,1) -ine [string]$ext.Letter) { throw "Archive location $full is not on the registered external drive ($($ext.Letter):)." }
+    $id = Get-VolumeIdentity $ext.Letter
+    if (-not (Test-ExternalIdentity $id $ext)) { throw "Registered external drive $($ext.Letter): is offline or does not match its registered identity. Nothing was changed." }
+    if ($id.FileSystem -ne 'NTFS') { throw "The archive drive must be NTFS (found $($id.FileSystem)); file times would not verify." }
+    $id
+}
 function Assert-ProjectFolder([string]$Path,[string[]]$Roots) {
     if (-not $Path -or -not [IO.Path]::IsPathRooted($Path)) { throw 'A complete project path is required.' }
     $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
+    if ((Split-Path -Leaf $full).StartsWith('.pcc-')) { throw "Refusing an internal staging/record folder: $full" }
     $ok = $false
     foreach ($r in $Roots) {
         if ((Test-PathUnder $full $r) -and ((Split-Path -Parent $full).TrimEnd('\') -ieq [IO.Path]::GetFullPath($r).TrimEnd('\'))) { $ok = $true }
@@ -444,24 +480,31 @@ function New-ArchivePreflight([string]$ProjectPath,$Settings,[switch]$ExcludeDep
     $excl = @(); if ($ExcludeDependencies) { $excl = @(Get-ExcludableDependencies $src $report) }
     $exclPaths = @($excl | ForEach-Object { $_.Path })
     $exclBytes = (Get-Sum $excl Bytes)
-    # Links are only acceptable inside folders that will be excluded.
-    if ($report.LinksInSource.Count) { $blockers.Add("$($report.LinksInSource.Count) link(s) in project files, e.g. $($report.LinksInSource[0]). Links cannot be archived faithfully.") }
-    $genWithLinks = @($report.GeneratedDirs | Where-Object { $_.Path -notin $exclPaths })
-    if ($report.LongPaths) { $blockers.Add("$($report.LongPaths) path(s) are 248+ characters. Windows long paths are disabled; shorten them or exclude dependencies.") }
-    if ($report.Unreadable.Count) { $blockers.Add("$($report.Unreadable.Count) folder(s) cannot be read: $($report.Unreadable[0])") }
+    # Problems inside folders that will be excluded do not matter; any other
+    # link, long path, unreadable folder or unsupported name blocks archiving.
+    $kept = @($report.Problems | Where-Object { $_.Under -notin $exclPaths })
+    $hint = if ($ExcludeDependencies) { '' } else { ' If they are inside dependency folders, excluding dependencies may help.' }
+    $links = @($kept | Where-Object Kind -eq 'Link')
+    if ($links.Count) { $blockers.Add("$($links.Count) link(s) (junction/symbolic link), e.g. $($links[0].Rel). Links cannot be archived faithfully.$hint") }
+    $long = @($kept | Where-Object Kind -eq 'LongPath')
+    if ($long.Count) { $blockers.Add("$($long.Count) path(s) are 248+ characters, e.g. $($long[0].Rel). Windows long paths are disabled; shorten them.$hint") }
+    $bad = @($kept | Where-Object Kind -eq 'BadName')
+    if ($bad.Count) { $blockers.Add("$($bad.Count) name(s) end with a dot or space, e.g. '$($bad[0].Rel)'. Windows tools cannot copy them reliably; rename them first.") }
+    $unread = @($kept | Where-Object Kind -eq 'Unreadable')
+    if ($unread.Count) { $blockers.Add("$($unread.Count) folder(s) cannot be read, e.g. $($unread[0].Rel).") }
     $archiveRoot = $Settings.ArchiveRoot
-    $online = $true
-    try { Assert-ExternalPath $archiveRoot -NoCache } catch { $online = $false; $blockers.Add($_.Exception.Message) }
     $needed = [long]($report.TotalBytes - $exclBytes)
     $free = [long]0
-    if ($online) {
-        $vol = Get-VolumeIdentity $archiveRoot.Substring(0,1)
-        if ($null -eq $vol) { $blockers.Add('Archive volume unavailable.') }
-        else {
-            $free = $vol.FreeBytes
-            if ($free -lt ($needed + [long]($needed * 0.05) + 1GB)) { $blockers.Add("Not enough free space on the archive drive: needs $(Format-Bytes $needed) plus margin, $(Format-Bytes $free) free.") }
-        }
-    }
+    try {
+        $vol = Assert-ArchiveVolume $archiveRoot $Settings
+        $free = $vol.FreeBytes
+        if ($free -lt ($needed + [long]($needed * 0.05) + 1GB)) { $blockers.Add("Not enough free space on the archive drive: needs $(Format-Bytes $needed) plus margin, $(Format-Bytes $free) free.") }
+    } catch { $blockers.Add((Get-ErrorText $_)) }
+    # Destination paths are longer than source paths (staging folder name).
+    $maxRel = [int]$report.MaxRelLength
+    foreach ($g in @($report.GeneratedDirs)) { if ($g.Path -notin $exclPaths -and [int]$g.MaxRel -gt $maxRel) { $maxRel = [int]$g.MaxRel } }
+    $stagingLen = ([IO.Path]::GetFullPath($archiveRoot).TrimEnd('\')).Length + 1 + '.pcc-staging-'.Length + $report.Name.Length + 24
+    if ($stagingLen + 1 + $maxRel -ge 248) { $blockers.Add("The longest path would be $($stagingLen + 1 + $maxRel) characters on the archive drive (limit 247). Shorten deep paths or the project name, or exclude dependencies.") }
     if ($report.Git) {
         if ($report.GitError) { $warnings.Add("Git status unavailable: $($report.GitError)") }
         if ($report.GitChanged -or $report.GitUntracked) { $warnings.Add("Uncommitted work: $($report.GitChanged) changed, $($report.GitUntracked) untracked file(s). They WILL be archived exactly as they are.") }
@@ -476,7 +519,7 @@ function New-ArchivePreflight([string]$ProjectPath,$Settings,[switch]$ExcludeDep
     [pscustomobject]@{
         ProjectPath=$src; ProjectName=$report.Name; ArchivePath=$dest; ArchiveRoot=$archiveRoot
         TotalBytes=$report.TotalBytes; ArchiveBytes=$needed; FileCount=$report.FileCount; FreeBytes=$free
-        Excluded=@($excl); Blockers=@($blockers); Warnings=@($warnings); Report=$report; CreatedAt=(Get-Date).ToString('o')
+        Excluded=@($excl); Blockers=$blockers.ToArray(); Warnings=$warnings.ToArray(); Report=$report; CreatedAt=(Get-Date).ToString('o')
     }
 }
 
@@ -489,7 +532,7 @@ function Invoke-ProjectArchive([string]$ProjectPath,$Settings,[switch]$ExcludeDe
     $id = New-OperationId $pre.ProjectName
     $local = Join-Path (Get-ArchiveStoreRoot) $id
     New-Item -ItemType Directory -Path $local -Force | Out-Null
-    $vol = Get-VolumeIdentity $pre.ArchiveRoot.Substring(0,1)
+    $vol = Assert-ArchiveVolume $pre.ArchiveRoot $Settings
     $manifest = [pscustomobject][ordered]@{
         Schema=1; Id=$id; ProjectName=$pre.ProjectName; SourcePath=$src; ArchivePath=$pre.ArchivePath
         ArchiveVolumeGuid=$vol.VolumeGuid; ArchiveVolumeSerial=$vol.SerialNumber
@@ -502,49 +545,54 @@ function Invoke-ProjectArchive([string]$ProjectPath,$Settings,[switch]$ExcludeDe
     Save-ArchiveManifest $manifest
     if (-not (Test-Path -LiteralPath $pre.ArchiveRoot)) { New-Item -ItemType Directory -Path $pre.ArchiveRoot -ErrorAction Stop | Out-Null }
     $staging = Join-Path $pre.ArchiveRoot ('.pcc-staging-' + $id)
+    $moved = $false
     try {
         $r = Copy-TreeVerified $src $staging $listing $null $Progress
         # Confirm the source did not change while it was being copied.
         $after = Get-TreeListing $src $exclude
         $diff = Compare-Listing $listing $after
         if ($diff) { throw "The project changed during archiving ($diff). The source is untouched; close editors and try again." }
-        Assert-ExternalPath $pre.ArchiveRoot -NoCache
+        # The file list (with hashes) is written before the archive is published.
+        Write-FileList (Join-Path $local 'Files.tsv') $listing.Directories $listing.Files
+        [void](Assert-ArchiveVolume $pre.ArchiveRoot $Settings)
         if (Test-Path -LiteralPath $pre.ArchivePath) { throw "Destination appeared during archiving: $($pre.ArchivePath)" }
         [IO.Directory]::Move($staging, $pre.ArchivePath)
-        Write-FileList (Join-Path $local 'Files.tsv') $listing.Directories $listing.Files
+        $moved = $true
         $manifest.Status = 'Verified'; $manifest.Completed = (Get-Date).ToString('o')
         Save-ArchiveManifest $manifest
         $manifest
     } catch {
+        $msg = Get-ErrorText $_
+        $where = if ($moved) { "The verified data IS in place at $($pre.ArchivePath), but its record could not be saved; use Verify archive before relying on it." } else { "Partial copy (if any): $staging." }
         $manifest.Status = 'Failed'; $manifest.Completed = (Get-Date).ToString('o')
-        $manifest | Add-Member -NotePropertyName Error -NotePropertyValue $_.Exception.Message -Force
-        $manifest | Add-Member -NotePropertyName StagingPath -NotePropertyValue $staging -Force
+        $manifest | Add-Member -NotePropertyName Error -NotePropertyValue $msg -Force
+        $manifest | Add-Member -NotePropertyName StagingPath -NotePropertyValue $(if($moved){''}else{$staging}) -Force
         try { Save-ArchiveManifest $manifest } catch { }
-        throw "Archive failed; the project on C: was not modified. Partial copy (if any): $staging. $($_.Exception.Message)"
+        throw "Archive failed; the project on C: was not modified. $where $msg"
     }
 }
 
 # Returns '' when both listings describe the same files (path, size, time).
+# Case-sensitive: copies preserve case, so a case-only rename is a change.
 function Compare-Listing($A,$B) {
-    $map = @{}
-    foreach ($f in $A.Files) { $map[$f.Rel.ToLowerInvariant()] = $f }
+    $map = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::Ordinal)
+    foreach ($f in $A.Files) { $map[$f.Rel] = $f }
     $changed = 0; $added = 0
     foreach ($f in $B.Files) {
-        $k = $f.Rel.ToLowerInvariant()
+        $k = $f.Rel
         if (-not $map.ContainsKey($k)) { $added++; continue }
         $o = $map[$k]
         if ($o.Length -ne $f.Length -or $o.Ticks -ne $f.Ticks) { $changed++ }
-        $map.Remove($k)
+        [void]$map.Remove($k)
     }
     $removed = $map.Count
     if ($changed -or $added -or $removed) { "$changed changed, $added new, $removed missing" } else { '' }
 }
 
 # Re-hash every archived file against the manifest. Read-only.
-function Test-ArchiveIntegrity($Manifest,[scriptblock]$Progress) {
-    Assert-ExternalPath $Manifest.ArchivePath -NoCache
-    $vol = Get-VolumeIdentity $Manifest.ArchivePath.Substring(0,1)
-    if ($null -eq $vol -or $vol.VolumeGuid -ne $Manifest.ArchiveVolumeGuid) { throw 'The archive drive is not the volume recorded in the manifest.' }
+function Test-ArchiveIntegrity($Manifest,$Settings,[scriptblock]$Progress) {
+    $vol = Assert-ArchiveVolume $Manifest.ArchivePath $Settings
+    if ($vol.VolumeGuid -ne $Manifest.ArchiveVolumeGuid) { throw 'The archive drive is not the volume recorded in the manifest.' }
     if (-not (Test-Path -LiteralPath $Manifest.ArchivePath -PathType Container)) { throw "Archive folder missing: $($Manifest.ArchivePath)" }
     Assert-NoReparseAncestors $Manifest.ArchivePath
     $list = Read-FileList (Join-Path $Manifest.LocalRecord 'Files.tsv')
@@ -572,11 +620,17 @@ function Remove-TreeNoFollow([string]$Path) {
     while ($stack.Count) {
         $f = $stack.Pop()
         if ($f.Done) {
-            try { $f.Dir.Attributes = [IO.FileAttributes]::Directory; $f.Dir.Delete($false) } catch { $failures.Add("$($f.Dir.FullName) : $($_.Exception.InnerException.Message)") }
+            try { $f.Dir.Attributes = [IO.FileAttributes]::Directory; $f.Dir.Delete($false) } catch { $failures.Add("$($f.Dir.FullName) : $(Get-ErrorText $_)") }
             continue
         }
+        # Re-read attributes now: a folder swapped for a junction after it was
+        # listed must be removed as a link, never entered.
+        try {
+            $f.Dir.Refresh()
+            if ($f.Dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($f.Dir.FullName, $false); continue }
+        } catch { $failures.Add("$($f.Dir.FullName) : $(Get-ErrorText $_)"); continue }
         $stack.Push(@{ Dir=$f.Dir; Done=$true })
-        try { $entries = @($f.Dir.EnumerateFileSystemInfos()) } catch { $failures.Add("$($f.Dir.FullName) : $($_.Exception.InnerException.Message)"); continue }
+        try { $entries = @($f.Dir.EnumerateFileSystemInfos()) } catch { $failures.Add("$($f.Dir.FullName) : $(Get-ErrorText $_)"); continue }
         foreach ($e in $entries) {
             try {
                 if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -584,7 +638,7 @@ function Remove-TreeNoFollow([string]$Path) {
                     if ($e -is [IO.DirectoryInfo]) { [IO.Directory]::Delete($e.FullName, $false) } else { [IO.File]::Delete($e.FullName) }
                 } elseif ($e -is [IO.DirectoryInfo]) { $stack.Push(@{ Dir=$e; Done=$false }) }
                 else { if ($e.Attributes -band [IO.FileAttributes]::ReadOnly) { $e.Attributes = [IO.FileAttributes]::Normal }; $e.Delete() }
-            } catch { $failures.Add("$($e.FullName) : $($_.Exception.InnerException.Message)") }
+            } catch { $failures.Add("$($e.FullName) : $(Get-ErrorText $_)") }
         }
     }
     , $failures
@@ -597,23 +651,68 @@ function Remove-ProjectSource([string]$ArchiveId,$Settings,[string]$ConfirmName,
     if ($m.SourceRemoved) { throw 'The local copy was already removed.' }
     if ($ConfirmName -cne $m.ProjectName) { throw 'Confirmation name does not match the project name.' }
     $src = Assert-ProjectFolder $m.SourcePath $Settings.ActiveProjectRoots
-    if ($null -ne (Get-Process -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -and (Test-PathUnder $_.Path $src) } catch { $false } } | Select-Object -First 1)) { throw 'A program is running from inside the project folder. Close it first.' }
+    $excluded = @($m.ExcludedDirectories | Where-Object { $_ })
     & $Progress 'Re-verifying the archive against its manifest (full SHA-256)...'
-    $list = Test-ArchiveIntegrity $m $Progress
-    & $Progress 'Checking that the project on C: is unchanged since archiving...'
-    $now = Get-TreeListing $src @($m.ExcludedDirectories)
-    $diff = Compare-Listing $list $now
+    $list = Test-ArchiveIntegrity $m $Settings $Progress
+    & $Progress 'Quick check that the project on C: is unchanged since archiving...'
+    $diff = Compare-Listing $list (Get-TreeListing $src $excluded)
     if ($diff) { throw "The project on C: changed after archiving ($diff). Nothing was deleted. Archive it again." }
-    # Final identity re-check immediately before deletion.
-    $src = Assert-ProjectFolder $m.SourcePath $Settings.ActiveProjectRoots
-    & $Progress "Deleting $src (permanent; the verified archive is the backup)..."
-    $failures = Remove-TreeNoFollow $src
-    $m.SourceRemoved = ($failures.Count -eq 0 -and -not (Test-Path -LiteralPath $src))
+    # Rename first. Windows refuses to rename a folder while any file in it is
+    # open or a program (terminal, editor, server) uses it as working folder,
+    # so this is the in-use check. Once parked, nothing can add files to the
+    # project path, and exactly the verified content is what gets deleted.
+    $parking = Join-Path (Split-Path -Parent $src) ('.pcc-deleting-' + $m.Id)
+    if (Test-Path -LiteralPath $parking) { throw "An earlier removal left $parking. Inspect it first. Nothing was deleted." }
+    try { [IO.Directory]::Move($src, $parking) }
+    catch { throw "The project folder is in use (an open file, terminal, editor or server). Close everything using it and try again. Nothing was deleted. ($(Get-ErrorText $_))" }
+    try {
+        & $Progress 'Re-hashing every project file on C: against the manifest...'
+        $now = Get-TreeListing $parking $excluded
+        $diff = Compare-Listing $list $now
+        if ($diff) { throw "The project changed after archiving ($diff)." }
+        $i = 0; $n = $list.Files.Count
+        foreach ($f in $list.Files) {
+            $i++
+            if ((Get-FileSha256 (Join-Path $parking $f.Rel)) -ne $f.Hash) { throw "Content differs from the archive: $($f.Rel)" }
+            if ($i % 500 -eq 0 -or $i -eq $n) { & $Progress "Re-hashed $i of $n local files" }
+        }
+        # Excluded dependency folders are not in the archive: refuse if any
+        # of their files were written after archiving began.
+        $since = [DateTime]::Parse([string]$m.Started, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+        foreach ($x in $excluded) {
+            $newer = Find-NewerFile (Join-Path $parking $x) $since
+            if ($newer) { throw "Excluded folder '$x' has files changed after archiving (e.g. $newer). Archive again." }
+        }
+    } catch {
+        $why = Get-ErrorText $_
+        try { [IO.Directory]::Move($parking, $src) }
+        catch { throw "Verification failed ($why) AND the folder could not be renamed back. It is complete and untouched at $parking; rename it to $(Split-Path -Leaf $src) manually." }
+        throw "Nothing was deleted: $why"
+    }
+    & $Progress "Deleting the verified local copy (permanent; the archive is the backup)..."
+    $failures = Remove-TreeNoFollow $parking
+    $m.SourceRemoved = ($failures.Count -eq 0 -and -not (Test-Path -LiteralPath $parking))
     $m.SourceRemovedAt = (Get-Date).ToString('o')
-    if (-not $m.SourceRemoved) { $m | Add-Member -NotePropertyName SourceRemovalFailures -NotePropertyValue @($failures | Select-Object -First 200) -Force }
+    if (-not $m.SourceRemoved) {
+        $m | Add-Member -NotePropertyName SourceRemovalFailures -NotePropertyValue @($failures | Select-Object -First 200) -Force
+        $m | Add-Member -NotePropertyName LeftoverPath -NotePropertyValue $parking -Force
+    }
     Save-ArchiveManifest $m
-    if ($failures.Count) { throw "Local copy only PARTIALLY removed: $($failures.Count) entr(ies) failed, e.g. $($failures[0]). The archive is intact." }
+    if ($failures.Count) { throw "Local copy only PARTIALLY removed: $($failures.Count) entr(ies) failed, e.g. $($failures[0]). Remaining files are in $parking. The archive is intact." }
     $m
+}
+# First file under $Path (links not followed) written after $SinceUtc, or $null.
+function Find-NewerFile([string]$Path,[DateTime]$SinceUtc) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $stack = New-Object 'System.Collections.Generic.Stack[string]'; $stack.Push($Path)
+    while ($stack.Count) {
+        $p = $stack.Pop()
+        foreach ($e in @((New-Object IO.DirectoryInfo $p).EnumerateFileSystemInfos())) {
+            if ($e.LastWriteTimeUtc -gt $SinceUtc) { return $e.FullName }
+            if ($e -is [IO.DirectoryInfo] -and -not ($e.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $stack.Push($e.FullName) }
+        }
+    }
+    $null
 }
 
 # Restore a verified archive (by id) or copy any external project folder to
@@ -624,13 +723,22 @@ function Invoke-ProjectRestore([string]$ArchiveId,[string]$ExternalPath,$Setting
         $m = Read-ArchiveManifest $ArchiveId
         if ($m.Status -ne 'Verified') { throw "Archive status is '$($m.Status)'; cannot restore." }
         $src = $m.ArchivePath
-        Assert-ExternalPath $src -NoCache
-        $vol = Get-VolumeIdentity $src.Substring(0,1)
-        if ($null -eq $vol -or $vol.VolumeGuid -ne $m.ArchiveVolumeGuid) { throw 'The archive drive is not the volume recorded in the manifest.' }
+        $vol = Assert-ArchiveVolume $src $Settings
+        if ($vol.VolumeGuid -ne $m.ArchiveVolumeGuid) { throw 'The archive drive is not the volume recorded in the manifest.' }
         $name = if ($TargetName) { $TargetName } else { $m.ProjectName }
     } else {
         $src = Assert-ProjectFolder $ExternalPath $Settings.ExternalProjectRoots
         Assert-ExternalPath $src -NoCache
+        # A folder created by Archive must be restored through its record so
+        # it is verified against the manifest, not merely against itself.
+        $recorded = @(Get-ArchiveRecords | Where-Object { [string]$_.ArchivePath -ieq $src })
+        $mirror = Join-Path (Split-Path -Parent $src) '.pcc-manifests'
+        if (-not $recorded.Count -and (Test-Path -LiteralPath $mirror)) {
+            foreach ($mf in @(Get-ChildItem -LiteralPath $mirror -Filter Manifest.json -Recurse -ErrorAction SilentlyContinue)) {
+                try { if ([string](ConvertFrom-Json -InputObject (Get-Content -LiteralPath $mf.FullName -Raw)).ArchivePath -ieq $src) { $recorded += $mf.FullName } } catch { }
+            }
+        }
+        if ($recorded.Count) { throw "This folder is an application archive. Restore it from Show: Archives so it is verified against its manifest." }
         $name = if ($TargetName) { $TargetName } else { Split-Path -Leaf $src }
     }
     if ($name -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,99}$') { throw 'Invalid target folder name.' }
@@ -650,16 +758,20 @@ function Invoke-ProjectRestore([string]$ArchiveId,[string]$ExternalPath,$Setting
         $expected = @{}; foreach ($f in $list.Files) { $expected[$f.Rel] = $f.Hash }
     }
     $bytes = (Get-Sum $listing.Files Length)
-    $c = Get-VolumeIdentity 'C'
-    if ($c.FreeBytes -lt ($bytes + [long]($bytes * 0.05) + 5GB)) { throw "Not enough free space on C: ($(Format-Bytes $bytes) needed plus 5 GB reserve)." }
     $id = New-OperationId $name
     $staging = Join-Path $restoreRoot ('.pcc-staging-' + $id)
+    $maxRel = 0; foreach ($f in $listing.Files) { if ($f.Rel.Length -gt $maxRel) { $maxRel = $f.Rel.Length } }
+    foreach ($d in $listing.Directories) { if ($d.Length -gt $maxRel) { $maxRel = $d.Length } }
+    $longest = [Math]::Max($staging.Length, $target.Length) + 1 + $maxRel
+    if ($longest -ge 248) { throw "The longest restored path would be $longest characters (limit 247). Choose a shorter target name or restore root. Nothing was copied." }
+    $c = Get-VolumeIdentity 'C'
+    if ($c.FreeBytes -lt ($bytes + [long]($bytes * 0.05) + 5GB)) { throw "Not enough free space on C: ($(Format-Bytes $bytes) needed plus 5 GB reserve)." }
     try {
         $r = Copy-TreeVerified $src $staging $listing $expected $Progress
         if (Test-Path -LiteralPath $target) { throw "Target appeared during restore: $target" }
         [IO.Directory]::Move($staging, $target)
     } catch {
-        throw "Restore failed; nothing was overwritten. Partial copy (if any): $staging. $($_.Exception.Message)"
+        throw "Restore failed; nothing was overwritten. Partial copy (if any): $staging. $(Get-ErrorText $_)"
     }
     $record = [pscustomobject]@{ RestoredTo=$target; RestoredAt=(Get-Date).ToString('o'); Files=$r.Files; Bytes=$r.Bytes; Source=$src }
     if ($m) { $m.Restores = @($m.Restores) + $record; Save-ArchiveManifest $m }

@@ -1,18 +1,19 @@
 ﻿#requires -Version 5.1
 # v1.1: explicitly enumerate JSON snapshot arrays in Windows PowerShell 5.1.
+# v1.3: -LocalOnly scans C: only (quick audit); scope is recorded in Complete.json.
 [CmdletBinding()]
-param([ValidateRange(1,10000)][int]$LargeFileMB=500,[switch]$OpenReport,[string]$ReportRoot=(Join-Path $env:LOCALAPPDATA 'SystemManagement\Logs\Audits'))
+param([ValidateRange(1,10000)][int]$LargeFileMB=500,[switch]$OpenReport,[switch]$LocalOnly,[string]$ReportRoot=(Join-Path $env:LOCALAPPDATA 'SystemManagement\Logs\Audits'))
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\Common.ps1"
 $run=New-RunFolder $ReportRoot 'Audit'
 $previous=Get-ChildItem -LiteralPath $ReportRoot -Directory | Where-Object { $_.FullName -ne $run -and (Test-Path -LiteralPath (Join-Path $_.FullName 'Complete.json')) } | Sort-Object Name -Descending | Select-Object -First 1
-$drives=@(Get-DriveSnapshot); $apps=@(Get-AppSnapshot)
+$drives=@(Get-DriveSnapshot -LocalOnly:$LocalOnly); $apps=@(Get-AppSnapshot)
 Save-Json $drives (Join-Path $run 'Drives.json'); Save-Json $apps (Join-Path $run 'Apps.json')
 $totals=@{}; $large=New-Object 'System.Collections.Generic.List[object]'; $candidates=New-Object 'System.Collections.Generic.List[object]'; $issues=New-Object 'System.Collections.Generic.List[string]'
 $skipped=0; $count=0
 $projectRoots=@('C:\Development\','D:\Development\Projects\','D:\Development\ArchivedProjects\')
 foreach($drive in @($drives | ForEach-Object {$_.Drive})) {
-    if($drive -eq 'D' -and -not (Test-ExternalDrive)){throw 'External drive disconnected before scanning; audit incomplete.'}
+    if($drive -eq 'D' -and -not (Test-ExternalDrive -NoCache)){throw 'External drive disconnected before scanning; audit incomplete.'}
     $root="${drive}:\"; $stack=New-Object 'System.Collections.Generic.Stack[object]'
     $stack.Push(@{Path=$root;Exit=$false})
     Write-Host "Scanning $root (read-only; may take time on HDD)" -ForegroundColor Cyan
@@ -34,7 +35,7 @@ foreach($drive in @($drives | ForEach-Object {$_.Drive})) {
         }
     }
 }
-if(@($drives | Where-Object {$_.Drive -eq 'D'}).Count -and -not (Test-ExternalDrive)){throw 'External drive disconnected during scan; audit incomplete.'}
+if(@($drives | Where-Object {$_.Drive -eq 'D'}).Count -and -not (Test-ExternalDrive -NoCache)){throw 'External drive disconnected during scan; audit incomplete.'}
 # Roots and app/cache paths, plus top directories. Parent and child totals overlap.
 $folders=@(foreach($p in $totals.Keys){[pscustomobject]@{Path=$p;Bytes=[long]$totals[$p];GiB=[math]::Round($totals[$p]/1GB,3)}})
 foreach($f in $folders){
@@ -87,6 +88,6 @@ $body=@(
 $css='<style>body{font:15px Segoe UI,Arial;margin:36px;color:#182230;background:#f6f8fb}h1{font-size:30px}h2{margin-top:32px;font-size:20px}table{border-collapse:collapse;width:100%;background:white;table-layout:auto}th,td{padding:9px;text-align:left;border-bottom:1px solid #dce3eb;overflow-wrap:anywhere}th{background:#e8eef5}p{max-width:1000px;line-height:1.6}</style>'
 $report=Join-Path $run 'Report.html'
 ConvertTo-Html -Title 'PC storage audit' -Head $css -Body ($body -join "`n") | Set-Content -LiteralPath $report -Encoding UTF8
-Save-Json ([pscustomobject]@{Completed=(Get-Date).ToString('o');Files=$count;SkippedLinks=$skipped;ScanErrors=$issues.Count}) (Join-Path $run 'Complete.json')
+Save-Json ([pscustomobject]@{Completed=(Get-Date).ToString('o');Files=$count;SkippedLinks=$skipped;ScanErrors=$issues.Count;Scope=$(if($LocalOnly){'Local'}else{'Full'});Drives=(($drives | ForEach-Object {$_.Drive}) -join '+');Version=$script:PccVersion}) (Join-Path $run 'Complete.json')
 Write-Host "Report: $report" -ForegroundColor Green
 if($OpenReport){Start-Process $report}

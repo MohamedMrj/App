@@ -1,0 +1,32 @@
+# Safety
+
+These rules are mandatory. Each one names the mechanism that enforces it.
+
+| Rule | Enforcement |
+|---|---|
+| Read-only by default | Audit, Scan projects, Preflight, Verify archive and all inspection buttons only read. Their only writes go to their own report/cache files |
+| Preview before change | Archive runs a separate preflight, which the user must review before confirming. Cleanup has Preview. Winget shows the proposed command |
+| Explicit confirmation | Every change asks first. Remove local copy additionally requires typing the exact project name |
+| Never delete because something is large | Cleanup accepts only marker-verified dependency folders that have lockfiles. Archive removal deletes only content proven identical to a verified archive |
+| Never follow links during deletion | `Remove-TreeNoFollow` deletes junctions and symlinks as entries, never their targets. It re-reads attributes before descending, in case a folder was swapped for a link. Cleanup refuses trees with links |
+| Canonical paths and approved roots | `Test-PathUnder` (GetFullPath, prefix plus separator), `Assert-ProjectFolder` (direct child of a configured root, not `.pcc-*`), `Assert-NoReparseAncestors` |
+| Re-check identity right before deletion | Removal renames the folder first: Windows refuses if anything uses it. It then re-hashes every file against the manifest. On any mismatch it renames the folder back and deletes nothing |
+| External drive identity | Archive and restore require the registered volume (GUID + serial + NTFS), checked uncached at each step. A different device that receives D: counts as offline |
+| Offline is not deleted | Offline drives are omitted from snapshots (never shown as zero). Projects and archives stay listed from local records |
+| Never silently report success | Explicit worker completion marker. Outcomes are Succeeded, Failed, Cancelled or Unverified; a missing exit code is never success. Partial removal is reported with the leftover path |
+| Preserve source, uncommitted work, credentials, Git history | Archives copy everything, including `.git`, `.env` and stashes. Preflight warns about uncommitted or unpushed work, missing remotes and credential files. Dependency folders are excluded only when a lockfile exists, and only with consent |
+| No overwrite | Copies use `FileMode.CreateNew`. Staging folders are renamed into place only if the target does not exist |
+| Package scripts | Restore dependencies asks first and warns that package scripts execute code. It uses only the project's own lockfile and package manager, on C: only |
+| Git is read-only | `GIT_OPTIONAL_LOCKS=0` (no index refresh writes), `core.fsmonitor=false` (repository config cannot launch a helper), ownership protection left on |
+| No security weakening | Never touches Defender, firewall or updates. The execution-policy bypass applies to the dashboard's own processes only |
+| Administrator rights only when needed | Only Optimize-Windows (separate elevated console) and winget installers' own UAC prompts |
+
+## Known limitations
+
+- Archives do not copy NTFS ACLs, alternate data streams or folder timestamps. EFS-encrypted files are stored decrypted on D:. D: itself is not encrypted.
+- Verification after copying may be served from the Windows file cache. Writes are write-through and flushed, but for the strongest guarantee, safely eject and reconnect the drive before **Remove local copy**.
+- Windows long paths are disabled on this PC, so paths of 248+ characters block archiving. Preflight reports this up front.
+- Names ending in a dot or space cannot be handled with normal Windows paths. They block archiving (rename them first).
+- Removal of the local copy is permanent; the verified archive is the backup. Keep a second, independent copy of irreplaceable data.
+- Cancelling during the delete phase of **Remove local copy** leaves a partly deleted `.pcc-deleting-*` folder. The archive is unaffected.
+- Project sizes are logical bytes. pnpm hard links can be counted more than once.

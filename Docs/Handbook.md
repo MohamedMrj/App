@@ -1,8 +1,8 @@
 # PC management handbook
 
-Personal reference • Windows 11 • PC Control Center 1.2.0 • 2 December 2026
+Personal reference • Windows 11 • PC Control Center 1.3.0 • 2 December 2026
 
-Your setup is intended to make storage predictable, not to eliminate every Windows-managed file. Use this handbook whenever installing an application, creating a project, reclaiming space, or checking where files went. Keep it on C: so it is available without the external drive. The dashboard instructions describe the last version we built and inspected, not any subsequent changes Claude may make.
+Your setup is intended to make storage predictable, not to eliminate every Windows-managed file. Use this handbook whenever installing an application, creating a project, reclaiming space, or checking where files went. Keep it on C: so it is available without the external drive. This handbook ships with PC Control Center (`App\Docs\Handbook.md`) and is shown in its **Help** tab; it is updated together with the application, so the button guide always matches the installed version. Press **F1** on any dashboard tab to open the matching section.
 
 ## 01 · Quick reference — what should I use?
 
@@ -20,7 +20,9 @@ Your setup is intended to make storage predictable, not to eliminate every Windo
 | See where storage went | Overview → Run storage audit; Audit history → Compare folders |
 | Remove unused project dependencies | Cleanup → Preview selected; verify before Delete selected |
 | Investigate uninstalled application leftovers | BCUninstaller / WizTree; review manually |
-| Save an inactive project | Copy to external drive; verify, then optionally remove local copy |
+| See which projects use storage | Projects → Scan projects (sizes, dependencies, Git state) |
+| Save an inactive project | Projects → Archive to external drive... (verified); later Remove local copy... |
+| Bring an archived project back | Projects → Show: Archives → Copy / restore to C:... |
 | Check startup apps | System → Startup apps; use Autoruns for advanced inspection |
 
 **Five rules:** Keep active work on C:. Use project-local dependencies. Use official installers. Audit before and after major changes. Never delete unknown system files just because they are large.
@@ -76,21 +78,24 @@ All eight should resolve to C:\Development, with matching active and configured 
 
 ## 03 · PC Control Center: complete button guide
 
-Launch the desktop shortcut **PC Control Center - Local**. The installed v1.2.0 application lives at `%LOCALAPPDATA%\SystemManagement\PC-Control-Center-v1.2.0`. Open the parent folder from Explorer with `%LOCALAPPDATA%\SystemManagement`. The dashboard uses native Windows Forms and PowerShell engines; there is no resident service or automatic cleanup.
+From v1.3.0 the application lives at `%LOCALAPPDATA%\SystemManagement\App` (a Git repository; launch with `Launch Dashboard.cmd` there, or create a shortcut with **Create desktop shortcut**). The previous version stays untouched at `%LOCALAPPDATA%\SystemManagement\PC-Control-Center-v1.2.0` as a fallback, and the old shortcut **PC Control Center - Local** still opens it. Both versions share the same `Logs`, `Configuration` and `Inventory` folders. The dashboard uses native Windows Forms and PowerShell engines; there is no resident service or automatic cleanup.
 
 ### Overview
 
 | Button | What it does |
 |---|---|
 | Refresh dashboard | Refreshes drive usage and reloads available reports/inventories; not a new disk scan |
-| Run storage audit | Scans C: and the recognized Seagate D: if present; writes a new report |
+| Run storage audit | Scans C: and the registered external D: if connected; writes a new report |
+| Quick audit (C: only) | Scans only C: (much faster than scanning the USB drive); comparisons use the drives both snapshots contain |
 | Open latest report | Opens the most recent completed HTML report in your browser |
 | Development folder | Opens C:\Development |
 | Management logs | Opens local operation logs |
 | Import old D: history | Copies historical records from D: to C: without deleting originals |
 | Create desktop shortcut | Creates or replaces a shortcut after approval |
+| Register external drive | Records the connected D: volume's identity (volume GUID + serial number). Afterwards any other device that receives D: is treated as offline. Required before archiving |
+| Help (F1) | Opens this handbook at the matching section |
 
-Run an audit before and after a major installation or cleanup. Wait for the worker result in Activity. A completed scan can still have inaccessible folders or skipped links. D: offline is normal.
+Run an audit before and after a major installation or cleanup. Wait for the worker result in Activity. A completed scan can still have inaccessible folders or skipped links. D: offline is normal. If the drive card says the Seagate is connected under another letter, assign D: in Disk Management; the application never trusts a different letter.
 
 ### Storage & reports
 
@@ -122,9 +127,25 @@ The engine recognizes selected `node_modules`, `.venv` and Unity `Library` direc
 
 ### Projects
 
-**Refresh projects** lists direct children of the configured project roots on available drives. The Markers column shows recognized project files; AuditGiB is from the last scan, not live. Select a row and click **Open selected** or **Open in VS Code**. **New local folder** creates an empty named folder under C:\Development\ActiveProjects. It does not initialize a framework or Git.
+The Project Manager lists every direct child folder of `C:\Development\ActiveProjects` (Location **Active (C:)**), and, when the registered drive is connected, of `D:\Development\Projects` (**External**) and `D:\Development\ArchivedProjects` (**Archived (external)**). When D: is offline, external projects stay listed from the last scan, greyed and marked *Drive offline (last scan)*. An offline drive never makes a project look deleted.
 
-**Restore locked dependencies** supports `uv.lock` + `pyproject.toml` via `uv sync --locked`, or `package-lock.json` + `package.json` via `npm ci` on C: only. npm ci replaces node_modules. The v1.2.0 button does NOT yet support pnpm lockfiles, so use the terminal workflow in section 06. Only restore trusted projects, because package/build scripts can execute code. Nested projects may not appear in the list.
+| Button | What it does |
+|---|---|
+| Scan projects | Read-only. Measures each project and records type (Python, Node.js with npm/pnpm/yarn, .NET, Java, Unity with editor version, Rust, Go, CMake), Git branch and state (changed, untracked, unpushed, stashes, no upstream), and size split into source, dependencies/generated folders and Git history. Results are cached in `Logs\Projects\ProjectIndex.json` |
+| Open folder / Open in VS Code | Opens the selected project |
+| Project details | Shows the full breakdown: each dependency folder and its size, credential/database-like files, links, long paths, last activity |
+| New local folder | Creates an empty named folder under C:\Development\ActiveProjects (no framework, no Git) |
+| Restore dependencies | Runs the project's own locked restore: `uv sync --locked` (uv.lock), `pnpm install --frozen-lockfile` (pnpm-lock.yaml) or `npm ci` (package-lock.json). C: projects only. Package scripts can execute code: trusted projects only |
+| Archive to external drive... | Two steps. First a read-only **preflight** shows what will be copied and every warning (uncommitted work, unpushed commits, no remote, credential files, excluded dependencies). Then, after you confirm, every file is copied to a staging folder on D: while computing SHA-256, re-read and verified, and the folder is renamed into `D:\Development\ArchivedProjects`. **The project on C: is not modified** |
+| Remove local copy... | Only for a *Verified* archive. You must type the project name. Re-verifies the whole archive, renames the C: folder (this fails if any program is using it), re-hashes every local file against the archive, then deletes the local copy permanently. Any difference: the folder is renamed back and nothing is deleted |
+| Copy / restore to C:... | From **Show: Archives**: restores an archive to C:\Development\ActiveProjects, verified against its manifest. From **Show: Projects** with an External project selected: copies it to C: with SHA-256 verification. Existing folders are never overwritten, and the D: copy is always kept |
+| Verify archive | Read-only full SHA-256 check of an archive against its manifest |
+
+**Show: Archives** lists every archive record. Records are kept on C: (`%LOCALAPPDATA%\SystemManagement\Archives`), with a copy beside the archive in `D:\Development\ArchivedProjects\.pcc-manifests`, so archives are visible even when D: is disconnected. Status *Interrupted* means an archive did not finish: it is not usable, and its `.pcc-staging-…` folder on D: can be inspected and deleted manually.
+
+Archiving can optionally **leave out regeneratable dependency folders** (node_modules, .venv, Unity Library), but only when the project has a lockfile. pnpm projects normally need this, because their node_modules contain links, which are never archived. These folders are not in the archive; after restoring, use **Restore dependencies**.
+
+Before **Remove local copy**, close VS Code, terminals, dev servers and Unity for that project. For the strongest guarantee, safely eject and reconnect the Seagate after archiving, so verification reads the archive from the disk rather than the Windows cache. Not copied: NTFS permissions, alternate data streams, folder timestamps. EFS-encrypted files would be stored decrypted on D:.
 
 ### Dev tools
 
@@ -132,9 +153,13 @@ The engine recognizes selected `node_modules`, `.venv` and Unity `Library` direc
 
 ### System and Activity
 
-System provides Windows shortcuts: **Installed apps**, **Storage settings**, **Windows Update**, **Startup apps**. **Preview optimization** and **Apply optimization** open an elevated console. Do not reapply optimization routinely; it was already performed. Review output and keep restore-point safeguards. **Optimization logs** opens `%LOCALAPPDATA%\WindowsOptimization`. **Portable apps folder** still points at D: in v1.2.0; use C:\Software\Portable yourself for offline utilities. **Original baseline inventory** opens imported records; **Dashboard files** opens the installed source folder.
+System provides Windows shortcuts: **Installed apps**, **Storage settings**, **Windows Update**, **Startup apps**. **Preview optimization** and **Apply optimization** open an elevated console. Do not reapply optimization routinely; it was already performed. Review output and keep restore-point safeguards. **Optimization logs** opens `%LOCALAPPDATA%\WindowsOptimization`. **Portable apps folder** opens C:\Software\Portable (it pointed at D: in v1.2.0). **Original baseline inventory** opens imported records; **Dashboard files** opens the installed source folder.
 
-Activity displays worker output; **Open task logs** opens the raw records, and **Back to overview** returns to the main screen. If a job fails, read its real error and check the recorded result. Never assume a missing exit code means success. The earlier XML/exit-code false failure was fixed and your offline test succeeded; other buttons are not all independently runtime-tested.
+Activity displays worker output; **Open task logs** opens the raw records, and **Back to overview** returns to the main screen. **Cancel operation** stops the running task and every program it started, after confirmation; the result is reported as *CANCELLED*, never as success. A cancelled audit stays *Incomplete* and is never used as a baseline. Cancelling an archive leaves C: untouched. If a job fails, read its real error and check the recorded result. Never assume a missing exit code means success. Automated tests cover the worker's success/failure/cancel handling (see TESTING.md); other buttons are not all independently runtime-tested.
+
+### Help
+
+The **Help** tab shows this handbook. Search filters sections that contain every word typed, and highlights them. **Commands in this section** lists each command block; **Copy command** copies it to the clipboard. Nothing is ever run automatically: read a command and replace example names before pasting it into a terminal. **F1** on any tab opens the matching section.
 
 ### Log locations and backup
 
@@ -144,9 +169,12 @@ Activity displays worker output; **Open task logs** opens the raw records, and *
 | `Logs\Installations` | Requests, before/after inventories, storage deltas and exit results |
 | `Logs\Cleanup` | Cleanup requests and results |
 | `Logs\Dashboard` | Worker output and configuration backup records |
-| `Configuration`, `Inventory` | Storage configuration and original inventory |
+| `Logs\Projects` | Project scan cache (ProjectIndex.json) |
+| `Archives` | One record per project archive: Manifest.json and Files.tsv (every file's size, time and SHA-256). Keep these: they are what makes verification and restore possible |
+| `Configuration`, `Inventory` | Storage configuration (including Settings.json with the registered drive) and original inventory |
+| `App` | The application itself (Git repository). `PC-Control-Center-v1.2.0` is the untouched previous version |
 
-Future versions: Claude is responsible for adding automatic archiving, duplicate hash detection, leftover detection, scheduled local audits and more advanced storage monitoring. Do not look for those as fully implemented buttons in 1.2.0. Keep this handbook with the version number and revise it after upgrades.
+Not yet implemented (see `App\ROADMAP.md`): development package manager, duplicate finder, leftover detector, advanced storage explorer, scheduled audits and audit retention, system & safety center. Do not look for those as buttons in 1.3.0.
 
 ## 04 · Install, update or uninstall ordinary applications
 
@@ -174,10 +202,10 @@ Optional custom location: only use if the installer supports it; default applica
 winget install --id VideoLAN.VLC --exact --source winget --location "C:\Software\VLC"
 ```
 
-Do not run both installation examples. Choose one. For manual tracked use, open the installed version's Engine folder and use the known local script (change version folder only if upgraded):
+Do not run both installation examples. Choose one. For manual tracked use, open the installed version's Engine folder and use the known local script:
 
 ```powershell
-cd "$env:LOCALAPPDATA\SystemManagement\PC-Control-Center-v1.2.0\Engine"
+cd "$env:LOCALAPPDATA\SystemManagement\App\Engine"
 Set-ExecutionPolicy -Scope Process Bypass -Force
 .\Install-Tracked.ps1 -Id VideoLAN.VLC
 ```
@@ -339,7 +367,7 @@ npm.cmd uninstall axios
 npm.cmd run
 ```
 
-`npm ci` replaces existing node_modules and restores from a consistent lockfile. Do not run npm and pnpm installations interchangeably in the same project. For Yarn/Bun projects, follow the repository's existing instructions. Never remove lockfiles simply to solve an installation error. In v1.2.0, restore pnpm projects manually; the dashboard restore button does not support pnpm yet.
+`npm ci` replaces existing node_modules and restores from a consistent lockfile. Do not run npm and pnpm installations interchangeably in the same project. For Yarn/Bun projects, follow the repository's existing instructions. Never remove lockfiles simply to solve an installation error. From v1.3.0, Projects → Restore dependencies runs `pnpm install --frozen-lockfile` for projects with pnpm-lock.yaml.
 
 ### Verify and manage global packages
 
@@ -462,7 +490,17 @@ Hugging Face model/cache data uses your configured HF_HOME when the tool honors 
 
 ## 09 · Archive, restore and back up projects
 
-Automatic archive/restore is planned in Claude's dashboard work, not a feature to rely on in v1.2.0. For now, use a verified manual copy. Close editors, servers, Unity and other applications that might write to the project. Check Git status and push appropriate committed source. Back up local databases, secrets securely, untracked source, assets and other unique files separately.
+**Preferred from v1.3.0: the Project Manager** (section 03 → Projects). One-time setup: connect the Seagate and click Overview → **Register external drive**. Then:
+
+1. Projects → **Scan projects**; select the project (Location *Active (C:)*).
+2. **Archive to external drive...** → read the preflight (uncommitted work, unpushed commits, credential files) → confirm. Wait for *SUCCEEDED*: the archive is copied and SHA-256-verified, and C: is unchanged.
+3. Optional: safely eject and reconnect the Seagate.
+4. Show: **Archives** → select it → **Remove local copy...** → type the project name. The local copy is deleted only after the archive and the local files are re-verified.
+5. To bring it back: Show: Archives → **Copy / restore to C:...**, then **Restore dependencies**.
+
+Still close editors, servers, Unity and other applications that might write to the project. Push committed work to its remote. The archive copies `.env` and other credential files as they are, and D: is not encrypted. Keep a second independent copy of irreplaceable files.
+
+The manual procedure below remains valid for anything the application refuses (for example, projects containing links outside dependency folders):
 
 1. Connect the Seagate, verify the label and drive, and create a new destination folder under `D:\Development\ArchivedProjects`.
 2. Copy (do not cut) the project from C: to a unique archive destination. For a full Windows copy, use the example below. It excludes junctions; projects that rely on links need extra review. Do not copy actively changing files. Do not use /MIR, /MOVE or /PURGE.
@@ -526,7 +564,7 @@ Never manually delete WinSxS, DriverStore, WindowsApps, Windows Installer, whole
 | Before disconnecting D: | Finish jobs/copies and safely eject |
 | Before a dashboard upgrade | Back up installed version, configuration, labels and reports |
 
-Storage Sense should run weekly if you chose our recommended settings, with temporary system cleanup on, recycle bin cleanup after 30 days and Downloads cleanup set to Never. Review settings rather than trusting that they stayed unchanged. Scheduled audits are planned, not confirmed in v1.2.0; use the dashboard manually until Claude implements an opt-in Task Scheduler feature. Avoid endless audit retention; keep the baseline and meaningful snapshots, and review older reports before deleting them.
+Storage Sense should run weekly if you chose our recommended settings, with temporary system cleanup on, recycle bin cleanup after 30 days and Downloads cleanup set to Never. Review settings rather than trusting that they stayed unchanged. Scheduled audits are planned, not implemented in v1.3.0; use the dashboard manually until Claude implements an opt-in Task Scheduler feature. Avoid endless audit retention; keep the baseline and meaningful snapshots, and review older reports before deleting them.
 
 ## 11 · Portable tools and troubleshooting
 
@@ -585,7 +623,7 @@ For PC Control Center: preserve existing history, offline operation, safety chec
 
 ## 13 · Reference links and version notes
 
-This handbook is based on your verified PowerShell outputs, the original storage report and the inspected PC Control Center v1.2.0 archive. Your successful offline test was reported in conversation. It is not a live system inventory and the guide has not executed commands on your PC. Installation options and later Claude features can change. Run the relevant tool's `--help` and inspect official documentation if commands differ.
+This handbook is based on your verified PowerShell outputs, the original storage report and the inspected PC Control Center v1.2.0 archive; section 03 and 09 were updated for v1.3.0 together with the application. Your successful offline test was reported in conversation. It is not a live system inventory and the guide has not executed commands on your PC. Installation options and later Claude features can change. Run the relevant tool's `--help` and inspect official documentation if commands differ.
 
 - [Microsoft WinGet documentation](https://learn.microsoft.com/en-us/windows/package-manager/winget/)
 - [uv project guide](https://docs.astral.sh/uv/guides/projects/) and [locking/syncing](https://docs.astral.sh/uv/concepts/projects/sync/)

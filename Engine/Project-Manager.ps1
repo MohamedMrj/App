@@ -33,7 +33,7 @@ switch ($Action) {
             try { $rows.Add((Get-ProjectReport $f.Path $f.Location $settings.InactiveDays)) }
             catch { $rows.Add([pscustomobject]@{ Name=(Split-Path -Leaf $f.Path); Path=$f.Path; Location=$f.Location; Types='Scan failed'; GitState=''; ScanError=$_.Exception.Message; ScannedAt=(Get-Date).ToString('o') }) }
         }
-        $index = [pscustomobject]@{ ScannedAt=(Get-Date).ToString('o'); ExternalOnline=(Test-ExternalDrive -NoCache); Projects=@($rows) }
+        $index = [pscustomobject]@{ ScannedAt=(Get-Date).ToString('o'); ExternalOnline=(Test-ExternalDrive -NoCache); Projects=$rows.ToArray() }
         Write-JsonAtomic $index (Get-ProjectIndexPath)
         & $progress "Scan complete: $($rows.Count) project(s). Index: $(Get-ProjectIndexPath)"
     }
@@ -54,7 +54,7 @@ switch ($Action) {
     }
     'Verify' {
         $m = Read-ArchiveManifest $ArchiveId
-        $list = Test-ArchiveIntegrity $m $progress
+        $list = Test-ArchiveIntegrity $m $settings $progress
         & $progress "Archive $($m.Id) verified: $($list.Files.Count) files match their SHA-256 hashes."
     }
     'RemoveSource' {

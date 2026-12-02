@@ -1,0 +1,68 @@
+# Architecture
+
+## Principles
+
+- Native and lightweight: Windows PowerShell 5.1 and Windows Forms. No Electron, web server, Node or Python runtime, database or resident service.
+- Long operations run in a **child powershell.exe worker**, so the UI never blocks. The UI polls the worker's output every 1.2 s.
+- Engines are plain scripts with functions, so they can be tested without the UI.
+- User data lives outside the repository: `Logs\`, `Archives\`, `Configuration\`, `Inventory\` under `%LOCALAPPDATA%\SystemManagement`.
+
+## Components
+
+| File | Role |
+|---|---|
+| `Dashboard.ps1` | UI: tabs, grids, dialogs, task runner, Help viewer |
+| `Engine\Common.ps1` | Settings, volume identity (Win32), drive snapshots, path validation, JSON helpers, app inventory |
+| `Engine\Worker.ps1` | Worker script wrapper, completion marker, stderr/CLIXML filtering, outcome rules, cancellation |
+| `Engine\Projects.ps1` | Project discovery, type/Git/size analysis, verified archive, guarded removal, verified restore |
+| `Engine\Project-Manager.ps1` | CLI entry for project actions (used by the worker; usable from a terminal) |
+| `Engine\Help.ps1` | Parses `Docs\Handbook.md` into sections and commands; maps tabs to topics |
+| `Engine\Audit-PC.ps1` | Read-only storage audit (full, or `-LocalOnly` for C: only) |
+| `Engine\Cleanup-PC.ps1` | Guarded deletion of one regeneratable dependency folder |
+| `Engine\Install-Tracked.ps1` | Winget install/uninstall with before/after snapshots |
+| `Engine\Optimize-Windows.ps1` | One-time Windows debloat/privacy script (elevated, separate console) |
+| `Import-History.ps1` | Copies v1.0/1.1 history from `D:\SystemManagement` |
+
+## Task flow
+
+```
+UI button -> Start-Task(label, command, onSuccess)
+          -> New-RunFolder Logs\Dashboard\Task-*      (Output.txt, Errors.txt)
+          -> Start-WorkerProcess: powershell.exe -EncodedCommand <wrapper>
+               wrapper: try { & { command } 6>&1 ; code=0 } catch { stderr } finally { WorkerExitCode.txt }
+UI timer  -> Read-TaskLog / Read-TaskErrors (drops progress-only CLIXML, keeps everything else)
+          -> on exit: Get-WorkerOutcome(exitCode, marker, cancelled) = Succeeded | Failed | Cancelled | Unverified
+          -> onSuccess(taskFolder) only when Succeeded (e.g. read Preflight.json, show confirmation)
+```
+
+Engines that return objects must report progress with `Write-Host` (information stream, merged by `6>&1`), never `Write-Output`. Pipeline output would end up in the return value.
+
+## External drive identity
+
+`Configuration\Settings.json` → `ExternalDrive {Letter, Label, VolumeGuid, SerialNumber}`. `Get-VolumeIdentity` uses `GetVolumeNameForVolumeMountPoint` and `GetVolumeInformation` (about 30 ms, against about 1.3 s for `Get-Volume`). `Test-ExternalDrive` requires both GUID and serial to match once the drive is registered, and is cached for 5 s for UI refreshes. Destructive and archive paths always re-check uncached (`-NoCache`, `Assert-ArchiveVolume`). Until the drive is registered, the v1.2 label+size rule is used for read-only features, and archiving is refused.
+
+## Project archive design
+
+```
+Preflight (read-only) -> Archive: Get-TreeListing -> Copy-TreeVerified to <ArchiveRoot>\.pcc-staging-<id>
+                         (hash while copying, write-through + flush, re-read and re-hash every file,
+                          count check) -> source unchanged? -> Files.tsv written -> rename to final name
+                      -> record: Archives\<id>\Manifest.json + Files.tsv (mirror: <ArchiveRoot>\.pcc-manifests\<id>)
+Remove local copy     -> re-hash archive vs manifest -> rename C: folder to .pcc-deleting-<id> (in-use check)
+                         -> re-hash local files vs manifest (+ excluded folders unchanged since archiving)
+                         -> on any mismatch rename back; else Remove-TreeNoFollow
+Restore               -> archive vs manifest listing -> Copy-TreeVerified (hash must equal manifest) -> rename
+```
+
+`Files.tsv` holds one line per entry: `F<TAB>length<TAB>utcTicks<TAB>sha256<TAB>relpath` or `D<TAB><TAB><TAB><TAB>relpath`. Windows names cannot contain tabs. JSON is not used for the file list, because ConvertTo-Json is very slow on 100k+ objects in PS 5.1.
+
+## Windows PowerShell 5.1 pitfalls (do not reintroduce)
+
+1. `ConvertFrom-Json` may return an array as one object: enumerate with `foreach` (`Read-SnapshotRows`).
+2. Redirected progress/information streams arrive as CLIXML on stderr: filter progress-only CLIXML and keep everything else (`Read-TaskErrors`).
+3. `Process.ExitCode` is sometimes unavailable: use the explicit completion marker.
+4. `@($obj.GenericListProperty)` and enumerating nested hashtable keys inside compiled functions can throw *"Argument types do not match"*: use `.ToArray()` and lists of records.
+5. StrictMode 2 is active (set by Common.ps1): `$null.Prop` throws, so use `Get-ErrorText` for exceptions. `(Measure-Object -Sum).Sum` on empty input throws, so use `Get-Sum`.
+6. Native stderr with `$ErrorActionPreference='Stop'` raises NativeCommandError: run git via `Invoke-NativeCapture`.
+7. BOM-less scripts are read as ANSI: keep `.ps1` files ASCII-only, and read the handbook explicitly as UTF-8.
+8. Parsing numbers from grid cells: use InvariantCulture. The user's culture uses a decimal comma.

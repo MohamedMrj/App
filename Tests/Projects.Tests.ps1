@@ -8,8 +8,11 @@ function New-TestSettings([string]$Base) {
     $s.ExternalProjectRoots = @((Join-Path $Base 'External'))
     $s.ArchiveRoot = (Join-Path $Base 'Archive')
     $s.RestoreRoot = (Join-Path $Base 'Restored')
-    # Unreachable external letter: proves nothing depends on D:.
-    $s.ExternalDrive.Letter = 'Q'
+    # The "registered external drive" in tests is C: itself, so archives live in
+    # TestDrive and the real D: is never touched. Archive code still performs
+    # the full identity check (GUID + serial + NTFS) against it.
+    $c = Get-VolumeIdentity 'C'
+    $s.ExternalDrive.Letter = 'C'; $s.ExternalDrive.VolumeGuid = $c.VolumeGuid; $s.ExternalDrive.SerialNumber = $c.SerialNumber; $s.ExternalDrive.Label = $c.Label
     foreach ($k in @('ActiveProjectRoots','ExternalProjectRoots')) { foreach ($r in $s[$k]) { New-Item -ItemType Directory $r -Force | Out-Null } }
     $s
 }
@@ -129,7 +132,7 @@ Describe 'Archive, remove source and restore' {
         Test-Path (Join-Path $s.ArchiveRoot ".pcc-manifests\$($m.Id)\Manifest.json") | Should Be $true
         @(Get-ArchiveRecords).Count | Should Be 1
     }
-    It 'verifies archive integrity' { (Test-ArchiveIntegrity (Read-ArchiveManifest $m.Id)).Files.Count | Should Be $m.FileCount }
+    It 'verifies archive integrity' { (Test-ArchiveIntegrity (Read-ArchiveManifest $m.Id) $s).Files.Count | Should Be $m.FileCount }
     It 'does not list its own staging/manifest folders as projects' {
         $s2 = $s.PSObject.Copy()
         @(Get-ChildItem $s.ArchiveRoot -Directory -Force | Where-Object Name -like '.pcc-*').Count | Should BeGreaterThan 0
@@ -184,6 +187,101 @@ Describe 'Archive, remove source and restore' {
         $r = Invoke-ProjectRestore $null $e $s $null $quiet
         Test-Path (Join-Path $s.RestoreRoot 'Zeta\package.json') | Should Be $true
         Test-Path $e | Should Be $true
+    }
+}
+
+Describe 'Safety review regressions' {
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"; . "$engine\Projects.ps1"
+    $s = New-TestSettings $TestDrive
+    $quiet = { param($m) }
+
+    It 'refuses to archive to an unregistered drive' {
+        $p = New-SampleProject $s.ActiveProjectRoots[0] 'Unreg'
+        $u = New-TestSettings $TestDrive; $u.ExternalDrive.VolumeGuid = ''
+        ((New-ArchivePreflight $p $u).Blockers -join ' ') | Should Match 'Register the external drive'
+        { Invoke-ProjectArchive $p $u -Progress $quiet } | Should Throw
+    }
+    It 'refuses to archive to a volume whose identity does not match' {
+        $p = Join-Path $s.ActiveProjectRoots[0] 'Unreg'
+        $u = New-TestSettings $TestDrive; $u.ExternalDrive.SerialNumber = 12345
+        ((New-ArchivePreflight $p $u).Blockers -join ' ') | Should Match 'does not match'
+    }
+    It 'refuses removal while a program uses the folder, leaving it fully intact' {
+        $p = New-SampleProject $s.ActiveProjectRoots[0] 'InUse'
+        $m = Invoke-ProjectArchive $p $s -Progress $quiet
+        $before = @(Get-ChildItem $p -Recurse -Force).Count
+        $proc = Start-Process cmd.exe -ArgumentList '/c ping -n 30 127.0.0.1 >nul' -WorkingDirectory "$p\src" -WindowStyle Hidden -PassThru
+        try {
+            Start-Sleep -Milliseconds 800
+            { Remove-ProjectSource $m.Id $s 'InUse' $quiet } | Should Throw
+            @(Get-ChildItem $p -Recurse -Force).Count | Should Be $before
+            (Read-ArchiveManifest $m.Id).SourceRemoved | Should Be $false
+        } finally { & taskkill.exe /PID $proc.Id /T /F 2>&1 | Out-Null }
+    }
+    It 'refuses removal when content changed but size and time were kept' {
+        $p = New-SampleProject $s.ActiveProjectRoots[0] 'SameSize'
+        $m = Invoke-ProjectArchive $p $s -Progress $quiet
+        $f = "$p\src\index.js"; $t = (Get-Item $f).LastWriteTimeUtc
+        $bytes = [IO.File]::ReadAllBytes($f); $bytes[0] = [byte]([int][char]'X'); [IO.File]::WriteAllBytes($f, $bytes)
+        (Get-Item $f).LastWriteTimeUtc = $t
+        { Remove-ProjectSource $m.Id $s 'SameSize' $quiet } | Should Throw
+        Test-Path $f | Should Be $true
+        Test-Path $p | Should Be $true
+        @(Get-ChildItem (Split-Path $p) -Directory -Force -Filter '.pcc-deleting-*').Count | Should Be 0
+    }
+    It 'refuses removal after a case-only rename' {
+        $p = New-SampleProject $s.ActiveProjectRoots[0] 'CaseOnly'
+        $m = Invoke-ProjectArchive $p $s -Progress $quiet
+        Rename-Item "$p\src\index.js" 'tmp.js'; Rename-Item "$p\src\tmp.js" 'INDEX.js'
+        { Remove-ProjectSource $m.Id $s 'CaseOnly' $quiet } | Should Throw
+        Test-Path "$p\src\INDEX.js" | Should Be $true
+    }
+    It 'refuses removal when an excluded dependency folder changed after archiving' {
+        $p = New-SampleProject $s.ActiveProjectRoots[0] 'DepsChanged'
+        $m = Invoke-ProjectArchive $p $s -ExcludeDependencies -Progress $quiet
+        Start-Sleep -Milliseconds 50
+        Set-Content "$p\node_modules\left-pad\patched-by-hand.js" 'unique work'
+        { Remove-ProjectSource $m.Id $s 'DepsChanged' $quiet } | Should Throw
+        Get-Content "$p\node_modules\left-pad\patched-by-hand.js" | Should Be 'unique work'
+    }
+    It 'refuses to restore a staging folder or an archive folder without its manifest' {
+        $ext = Join-Path $TestDrive 'ExtArchive'; New-Item -ItemType Directory "$ext\.pcc-staging-Fake-1\src" -Force | Out-Null
+        Set-Content "$ext\.pcc-staging-Fake-1\src\half.txt" 'partial'
+        $e = New-TestSettings $TestDrive; $e.ExternalProjectRoots = @($ext); $e.ArchiveRoot = $ext
+        { Invoke-ProjectRestore $null "$ext\.pcc-staging-Fake-1" $e 'Fake' $quiet } | Should Throw
+        $p = New-SampleProject $e.ActiveProjectRoots[0] 'Recorded'
+        $m = Invoke-ProjectArchive $p $e -Progress $quiet
+        { Invoke-ProjectRestore $null $m.ArchivePath $e 'Recorded2' $quiet } | Should Throw
+        Test-Path (Join-Path $e.RestoreRoot 'Recorded2') | Should Be $false
+    }
+    It 'blocks preflight for links inside dependency folders that are not excluded' {
+        $outside = Join-Path $TestDrive 'tgt'; New-Item -ItemType Directory $outside -Force | Out-Null
+        $p = New-SampleProject $s.ActiveProjectRoots[0] 'DepLink'
+        cmd /c mklink /J "$p\node_modules\lnk" "$outside" | Out-Null
+        $pre = New-ArchivePreflight $p $s
+        ($pre.Blockers -join ' ') | Should Match 'link'
+        ($pre.Blockers -join ' ') | Should Match 'excluding dependencies'
+    }
+    It 'blocks preflight for names ending with a dot or space' {
+        $p = New-SampleProject $s.ActiveProjectRoots[0] 'BadNames'
+        $bad = "\\?\$p\src\trailing. "
+        try { [IO.File]::WriteAllText($bad, 'x') } catch { return }
+        try { ((New-ArchivePreflight $p $s).Blockers -join ' ') | Should Match 'dot or space' }
+        finally { [IO.File]::Delete($bad) }   # normal paths (and Pester) cannot delete it
+    }
+    It 'blocks preflight when destination paths would be too long' {
+        $p = New-SampleProject $s.ActiveProjectRoots[0] 'Deep'
+        $deep = $p + '\' + ('d' * 60) + '\' + ('e' * 60)
+        $room = 247 - $deep.Length - 2
+        if ($room -lt 5) { return }
+        New-Item -ItemType Directory $deep -Force | Out-Null
+        Set-Content ($deep + '\' + ('f' * [Math]::Min($room, 100))) 'x'
+        ((New-ArchivePreflight $p $s).Blockers -join ' ') | Should Match 'longest path|248\+'
+    }
+    It 'reports errors without InnerException under StrictMode' {
+        Get-ErrorText (New-Object IO.IOException 'plain io error') | Should Be 'plain io error'
+        try { [IO.File]::Open('Q:\nope\x.txt','Open') } catch { Get-ErrorText $_ | Should Not BeNullOrEmpty }
     }
 }
 

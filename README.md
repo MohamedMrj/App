@@ -1,0 +1,46 @@
+# PC Control Center
+
+Personal Windows 11 storage, software and project management. It has a native Windows Forms dashboard over PowerShell 5.1 engines. There is no service, no web server, no Node/Python dependency and no database.
+
+**Version:** 1.3.0. **User guide:** [Docs/Handbook.md](Docs/Handbook.md), also in the app's **Help** tab (F1).
+
+## Run
+
+Double-click `Launch Dashboard.cmd`, or use Overview → **Create desktop shortcut**. It runs `powershell.exe -STA` (Windows PowerShell 5.1, built into Windows). The external drive D: is optional.
+
+## Layout
+
+```
+%LOCALAPPDATA%\SystemManagement\
+  App\                         <- this repository (application code + docs + tests)
+    Dashboard.ps1              UI
+    Engine\                    engines (see ARCHITECTURE.md)
+    Docs\Handbook.md           PC Management Handbook (shown in Help)
+    Tests\                     Pester 3.4 tests + UI smoke test
+  PC-Control-Center-v1.2.0\    previous release, kept untouched as a fallback
+  Logs\  Archives\  Configuration\  Inventory\   user data (never in Git)
+```
+
+## Dependencies
+
+None to install. The app uses components that ship with Windows 11 (Windows PowerShell 5.1, .NET Framework 4.x, Windows Forms, Pester 3.4.0 for tests). Optional tools are used only if present: git, winget, uv, npm/pnpm, code, wsl. Nothing is installed globally, and no environment variable or PATH entry is changed, except by the explicit **Development → Set offline-safe C: paths** button.
+
+## Storage it uses
+
+- Application: about 0.3 MB of code in `App\`.
+- Audits: `Logs\Audits`, about 8 MB per full audit (retention is planned, see ROADMAP.md).
+- Archive records: `Archives\`, one small manifest plus one file list per archived project.
+- Project scan cache: `Logs\Projects\ProjectIndex.json`.
+
+## Remove or recreate
+
+- **Remove the application only:** delete `App\`. Your logs, archive records and configuration stay in the sibling folders. Delete `Archives\` only if you no longer need to verify or restore archives.
+- **Remove everything:** delete `%LOCALAPPDATA%\SystemManagement` after copying anything you want to keep. Archived projects on D: are ordinary folders and remain usable.
+- **Recreate:** clone or copy `App\` back (it is a Git repository; `git log` shows every change) and run `Launch Dashboard.cmd`.
+- **Fall back to 1.2.0:** run `PC-Control-Center-v1.2.0\Launch Dashboard.cmd`. It reads the same logs. It ignores 1.3.0 additions (Archives, Settings.json).
+
+## Documentation
+
+[ARCHITECTURE.md](ARCHITECTURE.md) · [SAFETY.md](SAFETY.md) · [TESTING.md](TESTING.md) · [ROADMAP.md](ROADMAP.md) · [CHANGELOG.md](CHANGELOG.md)
+
+When functionality changes, update the matching section of `Docs/Handbook.md` in the same commit.
