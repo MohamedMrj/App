@@ -1,0 +1,38 @@
+﻿#requires -Version 5.1
+[CmdletBinding()]
+param([Parameter(Mandatory=$true)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]+$')][string]$Id,[switch]$Apply,[string]$Location,[string]$Version,[ValidateSet('install','uninstall')][string]$Action='install',[switch]$DashboardConfirmed)
+$ErrorActionPreference='Stop'
+. "$PSScriptRoot\Common.ps1"
+if($Action -eq 'uninstall' -and ($Location -or $Version)){throw 'Location and Version are install-only options.'}
+$winget=(Get-Command winget.exe -ErrorAction Stop).Source
+$argsList=@($Action,'--id',$Id,'--exact','--source','winget')
+if($Location){Assert-ExternalPath $Location}
+if($Location){$argsList+=@('--location',$Location)}
+if($Version){$argsList+=@('--version',$Version)}
+Write-Host ("Proposed operation: winget " + ($argsList -join ' ')) -ForegroundColor Cyan
+if(-not $Apply){Write-Host 'Preview only. Add -Apply to run. Inspect package details with winget show --id <ID> --exact --source winget.';return}
+if(-not $DashboardConfirmed -and (Read-Host "Type $Action to confirm") -cne $Action){Write-Host 'Cancelled.';return}
+$run=New-RunFolder (Join-Path (Get-ManagementRoot) 'Logs\Installations') 'Tracked'
+$beforeApps=@(Get-AppSnapshot); $beforeDrives=@(Get-DriveSnapshot)
+Save-Json $beforeApps (Join-Path $run 'BeforeApps.json'); Save-Json $beforeDrives (Join-Path $run 'BeforeDrives.json')
+Save-Json ([pscustomobject]@{Action=$Action;Id=$Id;RequestedLocation=$Location;RequestedVersion=$Version;Started=(Get-Date).ToString('o')}) (Join-Path $run 'Request.json')
+$exitCode=$null
+if($DashboardConfirmed){$argsList+=@('--disable-interactivity')}
+try{
+    # Interactive installers remain interactive. Do not silently accept agreements.
+    & $winget @argsList
+    $exitCode=$LASTEXITCODE
+}finally{
+    $afterApps=@(Get-AppSnapshot); $afterDrives=@(Get-DriveSnapshot)
+    Save-Json $afterApps (Join-Path $run 'AfterApps.json'); Save-Json $afterDrives (Join-Path $run 'AfterDrives.json')
+    $changes=@(Get-AppChanges $beforeApps $afterApps)
+    $changes | Export-Csv (Join-Path $run 'AppChanges.csv') -NoTypeInformation -Encoding UTF8
+    $delta=@(foreach($d in $afterDrives){$o=$beforeDrives | Where-Object Drive -eq $d.Drive | Select-Object -First 1;if($o){[pscustomobject]@{Drive=$d.Drive;UsedChangeGiB=[math]::Round(($d.UsedBytes-$o.UsedBytes)/1GB,3)}}})
+    $delta | Export-Csv (Join-Path $run 'DriveChanges.csv') -NoTypeInformation -Encoding UTF8
+    Save-Json ([pscustomobject]@{WingetExitCode=$exitCode;Finished=(Get-Date).ToString('o')}) (Join-Path $run 'Result.json')
+    $delta | Format-Table -AutoSize
+    $changes | Format-Table -AutoSize
+    Write-Host "Installation records: $run" -ForegroundColor Green
+}
+if($null -eq $exitCode -or $exitCode -ne 0){Write-Warning "Winget did not report success (exit code: $exitCode). Review its output."; if($DashboardConfirmed){throw "Winget operation failed or was cancelled (exit code: $exitCode)."}}
+Write-Host 'Storage changes are net volume changes, not exact installer attribution. Installer locations are honored only when supported.'

@@ -1,0 +1,4 @@
+# Runtime data lives outside App\ (Logs, Inventory, Configuration). Never commit it.
+*.tmp
+*.bak.*
+TestResults/
