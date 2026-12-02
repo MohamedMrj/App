@@ -1,6 +1,6 @@
 # PC management handbook
 
-Personal reference • Windows 11 • PC Control Center 1.3.0 • 2 December 2026
+Personal reference • Windows 11 • PC Control Center 1.4.0 • 2 December 2026
 
 Your setup is intended to make storage predictable, not to eliminate every Windows-managed file. Use this handbook whenever installing an application, creating a project, reclaiming space, or checking where files went. Keep it on C: so it is available without the external drive. This handbook ships with PC Control Center (`App\Docs\Handbook.md`) and is shown in its **Help** tab; it is updated together with the application, so the button guide always matches the installed version. Press **F1** on any dashboard tab to open the matching section.
 
@@ -17,7 +17,7 @@ Your setup is intended to make storage predictable, not to eliminate every Windo
 | Restore an existing project | Use its original lockfile and package manager |
 | Install an independent Python command-line tool | `uv tool install ruff` (only when needed) |
 | Install a VS Code extension | Extensions panel or `code --install-extension ms-python.python` |
-| See where storage went | Overview → Run storage audit; Audit history → Compare folders |
+| See where storage went | Home → Check storage now; History → Compare folders |
 | Remove unused project dependencies | Cleanup → Preview selected; verify before Delete selected |
 | Investigate uninstalled application leftovers | BCUninstaller / WizTree; review manually |
 | See which projects use storage | Projects → Scan projects (sizes, dependencies, Git state) |
@@ -80,44 +80,65 @@ All eight should resolve to C:\Development, with matching active and configured 
 
 From v1.3.0 the application lives at `%LOCALAPPDATA%\SystemManagement\App` (a Git repository; launch with `Launch Dashboard.cmd` there, or create a shortcut with **Create desktop shortcut**). The previous version stays untouched at `%LOCALAPPDATA%\SystemManagement\PC-Control-Center-v1.2.0` as a fallback, and the old shortcut **PC Control Center - Local** still opens it. Both versions share the same `Logs`, `Configuration` and `Inventory` folders. The dashboard uses native Windows Forms and PowerShell engines; there is no resident service or automatic cleanup.
 
-### Overview
+### Finding your way around
+
+The **sidebar** on the left opens each page: Home, Storage, History, Projects, Clean up, Apps, Developer, Dev tools, System, Help, Activity and Settings. Each page shows its title and a one-line explanation at the top, with **Refresh** and **Help (F1)** on the right. **Dark mode** / **Light mode** at the bottom of the sidebar switches the theme. Your choice is remembered.
+
+The **status bar** at the bottom shows what is happening. While an operation runs, it shows a moving progress bar, the latest step (for example *Copied 500 of 2000 files*), **Show details** (opens Activity) and **Cancel**. When it finishes, it shows *Done* (green), *Failed* (red) or *Cancelled*. If something fails while you are on another page, a message asks whether to show the details: failures are never silent.
+
+Buttons in the accent colour are the main action of a page. Red buttons delete something and always ask first.
+
+### Home
+
+Home is your dashboard. Nothing on it changes your PC.
+
+| Part | What it shows |
+|---|---|
+| Free space on C: | Free space now. Green = healthy, amber = below 150 GB, red = below 50 GB |
+| External drive | Whether the registered Seagate is connected, and its free space. *Not set up* means: register it in Settings |
+| Projects | Number of projects from the last project scan, total size, and how many have uncommitted or unpushed Git work |
+| Last storage check | How long ago the last storage check ran, and how much C: grew or shrank since the one before |
+| Drives | Ring charts of used space on C: and D: (grey "Offline" when D: is disconnected: offline never means empty) |
+| Used space over time | Used GB on each drive, one point per storage check |
+| What uses space on C: | The largest top-level folders from the latest storage check. Sizes are file sizes; Windows hard links can make system folders look larger than the disk space they use |
+| Needs your attention | Low space, an old or missing storage check, an unregistered drive, unsaved Git work, inactive projects, rebuildable dependencies, unfinished archives. Each has a button that takes you to the right page |
+| What would you like to do? | **Check storage now** (quick C: check, about a minute), **Free up space**, **Manage projects**, **Install or remove apps**, **Read the handbook** |
+
+Run a storage check before and after a major installation or cleanup. A completed check can still list unreadable folders (normal for protected system folders). D: offline is normal.
+
+### Settings
 
 | Button | What it does |
 |---|---|
-| Refresh dashboard | Refreshes drive usage and reloads available reports/inventories; not a new disk scan |
-| Run storage audit | Scans C: and the registered external D: if connected; writes a new report |
-| Quick audit (C: only) | Scans only C: (much faster than scanning the USB drive); comparisons use the drives both snapshots contain |
-| Open latest report | Opens the most recent completed HTML report in your browser |
-| Development folder | Opens C:\Development |
-| Management logs | Opens local operation logs |
-| Import old D: history | Copies historical records from D: to C: without deleting originals |
+| Register connected drive | Records the connected D: volume's identity (volume GUID + serial number). Afterwards any other device that receives D: is treated as offline. Required before archiving. If Home says the Seagate is connected under another letter, assign D: in Disk Management: the application never trusts a different letter |
+| Open archive folder | Opens D:\Development\ArchivedProjects |
+| Light / Dark | Chooses the theme |
 | Create desktop shortcut | Creates or replaces a shortcut after approval |
-| Register external drive | Records the connected D: volume's identity (volume GUID + serial number). Afterwards any other device that receives D: is treated as offline. Required before archiving |
-| Help (F1) | Opens this handbook at the matching section |
-
-Run an audit before and after a major installation or cleanup. Wait for the worker result in Activity. A completed scan can still have inaccessible folders or skipped links. D: offline is normal. If the drive card says the Seagate is connected under another letter, assign D: in Disk Management; the application never trusts a different letter.
+| Import old D: history | Copies historical records from D:\SystemManagement to C: without deleting originals |
+| Run self-test | Runs the application's automated tests (temporary folders only; never touches your data or D:). The result appears in Activity |
+| Open logs / Open configuration | Opens those local folders |
 
 ### Storage & reports
 
-Select an **Audit snapshot**. The newest completed audit is listed first; the name contains its date/time and any saved label. Use **Run audit**, **Open HTML**, or **Open report folder**. The View menu provides Largest folders, Largest files, Cache locations, Folder changes, Application changes, Installed applications, Scan issues and Drive history. Use Filter to search paths and names.
+(Sidebar: **Storage**.) Select a **Storage check**: the newest completed one is listed first, and its name contains the date/time and any saved label. **Check storage now** scans C: only (about a minute). **Full check (C: + D:)** also scans the external drive when it is connected, which is slow on a USB HDD. **Open HTML** and **Open report folder** open the saved report. The View menu provides Largest folders, Largest files, Cache locations, Folder changes, Application changes, Installed applications, Scan issues and Drive history. Use Filter to search paths and names.
 
 Example: to find Python-related usage, choose Cache locations or Largest folders and filter `Python` or `Development`. For old installers, use Largest files and filter `.zip`, `.exe`, or `.msi`. A large file is not necessarily unnecessary.
 
 ### Audit history
 
-Choose **From** and **To** completed snapshots. Click **Compare drives**, **Compare folders** or **Compare apps**. **Baseline to latest** chooses the oldest completed baseline and the newest; **Previous to latest** compares the last two. **All audit runs** shows completed and incomplete runs. Set the label for the To snapshot and click **Save label**; **Clear label** removes the custom name.
+(Sidebar: **History**.) Choose **From** and **To** completed snapshots. Click **Compare drives**, **Compare folders** or **Compare apps**. **Baseline to latest** chooses the oldest completed baseline and the newest; **Previous to latest** compares the last two. **All audit runs** shows completed and incomplete runs. Set the label for the To snapshot and click **Save label**; **Clear label** removes the custom name.
 
 Label the final setup snapshot `Clean PC - Development Setup Complete`. Keep the initial baseline too. Drive deltas are net changes; parent/child folder totals overlap, and hard links may inflate logical sizes. A missing observation or offline drive is not evidence that files were deleted.
 
 ### Software
 
-Enter a Winget package ID in **Package ID**. Click **Package details**, verify publisher and package, then **Install** or **Uninstall**. Optional install folder is a request to the installer, not a guarantee. Leave it blank normally; clear it before uninstalling. **Installed inventory** shows registered applications, **Winget list** displays Winget's list in Activity, and **Install history** opens before/after records.
+(Sidebar: **Apps**.) Enter a Winget package ID in **Package ID**. Click **Package details**, verify publisher and package, then **Install** or **Uninstall**. Optional install folder is a request to the installer, not a guarantee. Leave it blank normally; clear it before uninstalling. **Installed inventory** shows registered applications, **Winget list** displays Winget's list in Activity, and **Install history** opens before/after records.
 
 The current version tracks install/uninstall only, not upgrades or manually executed installers. It does not silently accept agreements. If a package requires interactive input and fails in the dashboard, use the normal terminal or official installer and audit before/after.
 
 ### Cleanup
 
-First run a fresh audit. Click **Refresh candidates**, select one candidate, and use **Open selected folder** and **Preview selected**. Only use **Delete selected** after closing related applications, confirming lockfiles, and backing up any unique data. It permanently deletes the selected directory, bypassing the Recycle Bin. **Cleanup history** shows recorded actions.
+(Sidebar: **Clean up**.) The top of the page shows how much space the rebuildable dependency folders take (**You could free up to**), and a chart of the largest ones. First run a fresh storage check. Click **Refresh candidates**, select one candidate, and use **Open selected folder** and **Preview selected**. Only use **Delete selected** after closing related applications, confirming lockfiles, and backing up any unique data. It permanently deletes the selected directory, bypassing the Recycle Bin. **Cleanup history** shows recorded actions.
 
 The engine recognizes selected `node_modules`, `.venv` and Unity `Library` directories in approved project roots. It rejects missing dependency definitions, unsafe links, and certain nested paths. pnpm trees commonly contain junctions; refusal is intentional. Do not bypass these safeguards. Cache locations are review-only. It does not detect every leftover or safely clean arbitrary AppData.
 
@@ -127,7 +148,7 @@ The engine recognizes selected `node_modules`, `.venv` and Unity `Library` direc
 
 ### Projects
 
-The Project Manager lists every direct child folder of `C:\Development\ActiveProjects` (Location **Active (C:)**), and, when the registered drive is connected, of `D:\Development\Projects` (**External**) and `D:\Development\ArchivedProjects` (**Archived (external)**). When D: is offline, external projects stay listed from the last scan, greyed and marked *Drive offline (last scan)*. An offline drive never makes a project look deleted.
+(Sidebar: **Projects**.) The top of the page shows the total project size, rebuildable dependencies and a chart of where each project's space goes (source, dependencies, Git history). The Project Manager lists every direct child folder of `C:\Development\ActiveProjects` (Location **Active (C:)**), and, when the registered drive is connected, of `D:\Development\Projects` (**External**) and `D:\Development\ArchivedProjects` (**Archived (external)**). When D: is offline, external projects stay listed from the last scan, greyed and marked *Drive offline (last scan)*. An offline drive never makes a project look deleted.
 
 | Button | What it does |
 |---|---|
@@ -490,7 +511,7 @@ Hugging Face model/cache data uses your configured HF_HOME when the tool honors 
 
 ## 09 · Archive, restore and back up projects
 
-**Preferred from v1.3.0: the Project Manager** (section 03 → Projects). One-time setup: connect the Seagate and click Overview → **Register external drive**. Then:
+**Preferred from v1.3.0: the Project Manager** (section 03 → Projects). One-time setup: connect the Seagate and click Settings → **Register connected drive**. Then:
 
 1. Projects → **Scan projects**; select the project (Location *Active (C:)*).
 2. **Archive to external drive...** → read the preflight (uncommitted work, unpushed commits, credential files) → confirm. Wait for *SUCCEEDED*: the archive is copied and SHA-256-verified, and C: is unchanged.
@@ -528,7 +549,7 @@ GitHub is a backup of pushed commits, not all files. Use versioned external back
 
 ### When C: starts filling up
 
-Open Overview → Run storage audit. Compare baseline to latest. Check Largest folders, Largest files, Cache locations, and Compare folders. Investigate the biggest growth first. Use WizTree for detailed disk visualization, especially if the dashboard skips protected folders. Never grant broad ownership of Windows directories just to scan them.
+Open Home → **Check storage now**. Look at **Used space over time** and **What uses space on C:**, then History → compare baseline to latest. Check Largest folders, Largest files, Cache locations, and Compare folders. Investigate the biggest growth first. Use WizTree for detailed disk visualization, especially if the dashboard skips protected folders. Never grant broad ownership of Windows directories just to scan them.
 
 | Free SSD space | Suggested action (planning thresholds, not hard limits) |
 |---|---|

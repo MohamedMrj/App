@@ -63,7 +63,8 @@ function Find-HandbookSections($Sections,[string]$Query) {
 
 # Contextual help: dashboard tab -> handbook section title.
 $script:HelpTopics = @{
-    'Overview'='Overview'; 'Storage & reports'='Storage & reports'; 'Audit history'='Audit history'
+    'Home'='Home'; 'Settings'='Settings'
+    'Overview'='Home'; 'Storage & reports'='Storage & reports'; 'Audit history'='Audit history'
     'Software'='Software'; 'Cleanup'='Cleanup'; 'Development'='Development'; 'Projects'='Projects'
     'Archives'='Archive, restore and back up projects'
     'Dev tools'='Dev tools'; 'System'='System and Activity'; 'Activity'='System and Activity'

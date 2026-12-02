@@ -8,9 +8,31 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Syste
 ```
 
 - `Run-Tests.ps1` runs the Pester 3.4.0 suite (in-box with Windows; nothing is installed). It uses Windows PowerShell 5.1, the runtime the app uses. It sets `LOCALAPPDATA` to a temporary folder, so it never touches real logs, settings or archives, and it never uses D:. In archive tests, C: itself is registered as the "external" drive inside a temporary folder.
-- `Smoke-Dashboard.ps1` opens the real dashboard minimized against real data, read-only views only. It exercises F1 help on every tab, the project and archive views, every report view, all three comparisons and handbook search, then closes itself.
+- `Smoke-Dashboard.ps1` opens the real dashboard against real data, read-only views only. It exercises:
+  - F1 help on every page;
+  - the project and archive views, every report view, all three comparisons;
+  - handbook search and rendered help text;
+  - all KPI tiles, chart data and the attention list.
 
-v1.3.0 result: **70/70 tests passed; smoke test passed** (2 December 2026).
+  It then closes itself. Add `-Screenshots <folder>` to save a PNG of every page in the light and dark themes, and review them after UI changes. RichTextBox content (Help text) does not appear in these screenshots; the smoke output checks it instead.
+
+v1.4.0 result: **75/75 tests passed; smoke test passed in both themes** (2 December 2026).
+
+## Real-machine checks done for v1.4.0 (2 December 2026)
+
+| Check | Result |
+|---|---|
+| Scan → preflight → archive a throw-away project (Git repo with uncommitted file, `.env`, npm deps) to the registered Seagate | Verified, 37 files; `.git`, `.env` and uncommitted file all archived; C: untouched |
+| Remove local copy while `cmd.exe` has its working folder inside the project | **Refused**, every file intact, no `.pcc-deleting` folder left |
+| Remove with the wrong confirmation name | Refused |
+| Remove local copy (nothing open) | Archive and local files re-hashed, then removed |
+| Verify archive | 37/37 SHA-256 match |
+| Restore to C: | Byte-identical, same `git status` as before archiving |
+| Restore again | Refused (target exists) |
+| Quick audit (C: only) | Completed in 34 s, scope recorded as Local |
+| Dashboard with the registered drive unreachable (simulated: copied data, drive letter changed) | Starts normally; D: offline; external projects greyed "Drive offline (last scan)"; wrong-letter hint shown |
+
+The test project and its archive were deleted afterwards. Physically unplugging the drive during an operation has not been tested; the code path is covered by the identity checks before every step.
 
 ## Coverage
 

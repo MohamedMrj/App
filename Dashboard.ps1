@@ -22,15 +22,17 @@ $script:reports = @()
 $script:auditNames = @{}
 $script:refreshingReports = $false
 $script:busyButtons = New-Object 'System.Collections.Generic.List[System.Windows.Forms.Control]'
-$bg = [Drawing.Color]::FromArgb(242,245,249)
-$ink = [Drawing.Color]::FromArgb(28,42,59)
-$blue = [Drawing.Color]::FromArgb(29,91,157)
+. "$engine\UiKit.ps1"
+Set-UiTheme ([string](Get-PccSettings).Theme)
+$bg = $script:T.Bg
+$ink = $script:T.Ink
+$blue = $script:T.Accent
 $font = New-Object Drawing.Font('Segoe UI',10)
 $form = New-Object Windows.Forms.Form
-$form.Text = "PC Control Center $appVersion | SystemManagement"
+$form.Text = "PC Control Center $appVersion"
 $form.KeyPreview = $true
-$form.Size = New-Object Drawing.Size(1250,830)
-$form.MinimumSize = New-Object Drawing.Size(1020,680)
+$form.Size = New-Object Drawing.Size(1380,900)
+$form.MinimumSize = New-Object Drawing.Size(1120,720)
 $form.StartPosition = 'CenterScreen'
 $form.Font = $font
 $form.BackColor = $bg
@@ -46,21 +48,25 @@ function Text-Label([string]$text,[int]$size=10,[bool]$bold=$false) {
     $l = New-Object Windows.Forms.Label
     $l.Text = $text; $l.AutoSize = $true; $l.ForeColor=$ink
     $style = if($bold){[Drawing.FontStyle]::Bold}else{[Drawing.FontStyle]::Regular}
-    $l.Font = New-Object Drawing.Font('Segoe UI',$size,$style)
+    $family = if($bold){'Segoe UI Semibold'}else{'Segoe UI'}
+    $l.Font = New-Object Drawing.Font($family,$size,[Drawing.FontStyle]::Regular)
     $l.Margin = New-Object Windows.Forms.Padding(8,8,8,6)
+    if($size -le 9 -and -not $bold){ $l.Name='muted' }
     $l
 }
 function Btn($parent,[string]$text,[scriptblock]$action,[bool]$lock=$true) {
     $b=New-Object Windows.Forms.Button
-    $b.Text=$text; $b.AutoSize=$true; $b.MinimumSize=New-Object Drawing.Size(120,36)
-    $b.FlatStyle='Flat'; $b.FlatAppearance.BorderSize=0; $b.BackColor=$blue; $b.ForeColor=[Drawing.Color]::White
-    $b.Margin=New-Object Windows.Forms.Padding(4); $b.Padding=New-Object Windows.Forms.Padding(8,0,8,0)
+    $b.Text=$text; $b.AutoSize=$true; $b.MinimumSize=New-Object Drawing.Size(110,36)
+    Set-ButtonRole $b 'secondary'
+    $b.Margin=New-Object Windows.Forms.Padding(4); $b.Padding=New-Object Windows.Forms.Padding(10,0,10,0)
     $b.Tag=$action
     $b.Add_Click({param($sender,$eventArgs) try { & $sender.Tag } catch { Alert $_.Exception.Message }})
     $parent.Controls.Add($b)
     if($lock){$script:busyButtons.Add($b)}
     $b
 }
+# Main action of a toolbar: accent colour.
+function Primary($b){ Set-ButtonRole $b 'primary'; $b }
 function Box-Input($parent,[int]$width,[string]$text='') {
     $b=New-Object Windows.Forms.TextBox; $b.Width=$width; $b.Text=$text
     $b.Margin=New-Object Windows.Forms.Padding(5,9,5,4); $parent.Controls.Add($b); $b
@@ -71,7 +77,7 @@ function Grid-New {
     $g.AllowUserToResizeRows=$false; $g.RowHeadersVisible=$false; $g.MultiSelect=$false
     $g.SelectionMode='FullRowSelect'; $g.BackgroundColor=[Drawing.Color]::White
     $g.BorderStyle='None'; $g.AutoSizeColumnsMode='Fill'; $g.AutoSizeRowsMode='None'
-    $g.RowTemplate.Height=27; $g.AlternatingRowsDefaultCellStyle.BackColor=$bg
+    Set-GridTheme $g
     # Numeric columns sort as numbers (cells hold invariant-culture strings).
     $g.Add_SortCompare({ param($sender,$e)
         $a=0.0; $b=0.0; $inv=[Globalization.CultureInfo]::InvariantCulture; $st=[Globalization.NumberStyles]::Float
@@ -79,11 +85,25 @@ function Grid-New {
     })
     $g
 }
+# Column header text for people: "ChangeFromBaselineGiB" -> "Change from baseline (GB)".
+# The column Name stays the data key that code reads (Cells['Path']).
+$script:headerText=@{ Id='Archive ID'; SizeMB='Size (MB)'; SourceMB='Source (MB)'; DependenciesMB='Dependencies (MB)'; GitMB='Git (MB)'; GiB='Size (GB)'; ScanIssues='Scan issues'; ArchivePath='Archive location'; SourcePath='Original location' }
+function Get-HeaderText([string]$c){
+    if($script:headerText.ContainsKey($c)){ return $script:headerText[$c] }
+    $h=$c -replace 'GiB$',' (GB)' -replace '(?<=[a-z])MB$',' (MB)'
+    $h=[regex]::Replace($h,'(?<=[a-z])(?=[A-Z])',' ')
+    if($h.Length -gt 1){ $h.Substring(0,1)+$h.Substring(1).ToLowerInvariant() -replace '\(gb\)','(GB)' -replace '\(mb\)','(MB)' }else{$h}
+}
+$script:columnWeight=@{ Path=230; Location=120; Name=150; Report=230; Project=140; ArchivePath=220; SourcePath=200; Git=150; Issue=400; Snapshot=200; ExpectedPath=200; UserPath=200; Types=110; LastActivity=130; Archived=130; Started=150; Status=170 }
 function Fill-Grid($grid,$rows,[string[]]$cols,[int]$limit=1000) {
     $grid.SuspendLayout()
     try {
         $grid.Rows.Clear(); $grid.Columns.Clear()
-        foreach($c in $cols){[void]$grid.Columns.Add($c,$c); if($c -match 'Path|Location|Name|Report'){$grid.Columns[$c].FillWeight=260}}
+        foreach($c in $cols){
+            [void]$grid.Columns.Add($c,(Get-HeaderText $c))
+            $grid.Columns[$c].FillWeight=if($script:columnWeight.ContainsKey($c)){$script:columnWeight[$c]}else{90}
+            $grid.Columns[$c].MinimumWidth=60
+        }
         foreach($r in ($rows | Select-Object -First $limit)) {
             $cells = [string[]]@(foreach($c in $cols){if($r.PSObject.Properties[$c]){[string]$r.$c}else{''}})
             $index=$grid.Rows.Add()
@@ -97,20 +117,31 @@ function Read-CsvSafe([string]$path) { if(Test-Path -LiteralPath $path){Import-C
 function Quote-PS([string]$s) { ConvertTo-PSLiteral $s }
 function Set-Busy([bool]$busy) {
     foreach($b in $script:busyButtons){$b.Enabled=-not $busy}
-    if($cancelButton){$cancelButton.Enabled=$busy -and $null -ne $script:task -and -not $script:task.Elevated}
+    $canCancel = $busy -and $null -ne $script:task -and -not $script:task.Elevated
+    if($cancelButton){$cancelButton.Enabled=$canCancel}
+    $busyBar.Visible=$busy; $barCancel.Visible=$canCancel; $barDetails.Visible=$true
+    if($busy){$status.ForeColor=$script:T.Ink}
+}
+# Status bar message with a state colour: '' | good | warn | bad.
+function Set-Status([string]$text,[string]$state=''){
+    $status.Text=$text
+    $status.ForeColor=switch($state){'good'{$script:T.Good}'warn'{$script:T.Warn}'bad'{$script:T.Bad}default{$script:T.Muted}}
 }
 # Use a child Windows PowerShell 5.1 process to keep the dashboard responsive.
 # User strings are quoted as PowerShell literals, never interpreted as commands.
 # Worker logic (completion marker, CLIXML filtering) lives in Engine\Worker.ps1.
 # $onSuccess runs on the UI thread only when the worker confirms success; it
 # receives the task folder, so engines can hand back structured results.
-function Start-Task([string]$label,[string]$command,[scriptblock]$onSuccess=$null,[string]$cancelWarning='') {
+# $stay: keep the user on the current page; progress shows in the status bar.
+# Otherwise the Activity page opens (for tasks whose output is the result).
+function Start-Task([string]$label,[string]$command,[scriptblock]$onSuccess=$null,[string]$cancelWarning='',[bool]$stay=$false) {
     Require-Drive
     if($null -ne $script:task){throw 'Another operation is already running.'}
     $dir=New-RunFolder (Join-Path $root 'Logs\Dashboard') 'Task'
     $w=Start-WorkerProcess $command $dir
     $script:task=[pscustomobject]@{Process=$w.Process;Label=$label;Output=$w.Output;Error=$w.Error;Folder=$dir;Elevated=$false;Completion=$w.Completion;OnSuccess=$onSuccess;Cancelled=$false;CancelWarning=$cancelWarning}
-    Set-Busy $true; $status.Text="Running: $label"; $activity.Text="Starting $label..."; $tabs.SelectedTab=$activityTab
+    Set-Busy $true; $status.Text="Running: $label"; $activity.Text="Starting $label..."
+    if(-not $stay){$tabs.SelectedTab=$activityTab}
 }
 function Cancel-Task {
     $t=$script:task
@@ -134,49 +165,156 @@ function Start-Optimize([bool]$apply) {
     $script:task=[pscustomobject]@{Process=$proc;Label='Windows optimization (external console)';Output='';Error='';Folder=(Join-Path $env:LOCALAPPDATA 'WindowsOptimization');Elevated=$true}
     Set-Busy $true; $status.Text='Windows optimization console opened'; $tabs.SelectedTab=$activityTab; $activity.Text='Review the elevated console and its output. Close it when finished.'
 }
-# Main layout
-$header=Panel-Flow; $header.Dock='Top'; $header.BackColor=[Drawing.Color]::White
-$header.Controls.Add((Text-Label 'PC CONTROL CENTER' 19 $true)); $header.Controls.Add((Text-Label 'Local workspace  /  C: local workspace | D: optional archive' 11))
-$status=New-Object Windows.Forms.ToolStripStatusLabel; $status.Text='Ready'; $status.Spring=$true; $status.TextAlign='MiddleLeft'
-$strip=New-Object Windows.Forms.StatusStrip; [void]$strip.Items.Add($status)
-$tabs=New-Object Windows.Forms.TabControl; $tabs.Dock='Fill'; $tabs.Padding=New-Object Drawing.Point(16,7)
-$form.Controls.Add($tabs); $form.Controls.Add($strip); $form.Controls.Add($header)
-function Tab-New([string]$name){$t=New-Object Windows.Forms.TabPage; $t.Text=$name; $t.BackColor=$bg; $tabs.TabPages.Add($t); $t}
-function Tab-Layout($tab,$content,$toolbar){$content.Dock='Fill';$toolbar.Dock='Top';$tab.Controls.Add($content);$tab.Controls.Add($toolbar)}
-# Overview
-$overview=Tab-New 'Overview'
-$overviewBody=Panel-Flow 'TopDown'; $overviewBody.AutoSize=$false; $overviewBody.WrapContents=$false; $overviewBody.AutoScroll=$true
-$overviewBody.Controls.Add((Text-Label 'Live storage' 20 $true))
-$driveCards=Panel-Flow; $driveCards.WrapContents=$false; $overviewBody.Controls.Add($driveCards)
-$driveLabels=@{}; $driveBars=@{}
-foreach($letter in @('C','D')){
-    $card=New-Object Windows.Forms.Panel; $card.Size=New-Object Drawing.Size(430,120); $card.BackColor=[Drawing.Color]::White; $card.Margin=New-Object Windows.Forms.Padding(8)
-    $l=Text-Label "$letter`:" 15 $true; $l.Location=New-Object Drawing.Point(14,12); $card.Controls.Add($l)
-    $p=New-Object Windows.Forms.ProgressBar; $p.Location=New-Object Drawing.Point(20,80); $p.Size=New-Object Drawing.Size(390,20); $p.Maximum=100; $card.Controls.Add($p)
-    $driveLabels[$letter]=$l;$driveBars[$letter]=$p;$driveCards.Controls.Add($card)
+# ---- Application shell: sidebar navigation, page header, status bar ------
+# Pages are TabPages with the tab strip hidden; the sidebar selects them.
+$tabs=New-Object Windows.Forms.TabControl; $tabs.Dock='Fill'
+$tabs.Appearance='FlatButtons'; $tabs.ItemSize=New-Object Drawing.Size(0,1); $tabs.SizeMode='Fixed'
+$main=New-Object Windows.Forms.Panel; $main.Dock='Fill'
+$pageHeader=New-Object Windows.Forms.Panel; $pageHeader.Dock='Top'; $pageHeader.Height=84
+$pageTitle=New-Object Windows.Forms.Label; $pageTitle.AutoSize=$true; $pageTitle.Location=New-Object Drawing.Point(26,14); $pageTitle.Font=New-Object Drawing.Font('Segoe UI Semibold',20)
+$pageSub=New-Object Windows.Forms.Label; $pageSub.AutoSize=$true; $pageSub.Location=New-Object Drawing.Point(29,54); $pageSub.Name='muted'; $pageSub.Font=New-Object Drawing.Font('Segoe UI',10)
+$headerActions=New-Object Windows.Forms.FlowLayoutPanel; $headerActions.Dock='Right'; $headerActions.FlowDirection='RightToLeft'; $headerActions.AutoSize=$true; $headerActions.Padding=New-Object Windows.Forms.Padding(0,22,22,0); $headerActions.WrapContents=$false
+$pageHeader.Controls.Add($headerActions); $pageHeader.Controls.Add($pageTitle); $pageHeader.Controls.Add($pageSub)
+# The TabControl always draws a border; it is clipped by a host panel so
+# only its page area (DisplayRectangle) is visible.
+$tabHost=New-Object Windows.Forms.Panel; $tabHost.Dock='Fill'
+$tabs.Dock='None'; $tabHost.Controls.Add($tabs)
+$tabHost.Add_Resize({ param($s,$e)
+    $dr=$tabs.DisplayRectangle
+    $extraW=$tabs.Width-$dr.Width; $extraH=$tabs.Height-$dr.Height
+    $tabs.SetBounds(-$dr.X,-$dr.Y,($s.ClientSize.Width+$extraW),($s.ClientSize.Height+$extraH))
+})
+$main.Controls.Add($tabHost); $main.Controls.Add($pageHeader)
+$sidebar=New-Object Windows.Forms.Panel; $sidebar.Dock='Left'; $sidebar.Width=236; $sidebar.Name='sidebar'
+$brand=New-Object Windows.Forms.Panel; $brand.Dock='Top'; $brand.Height=84; $brand.Name='sidebrand'
+$brandIcon=New-Object Windows.Forms.PictureBox; $brandIcon.Location=New-Object Drawing.Point(18,22); $brandIcon.Size=New-Object Drawing.Size(32,32); $brandIcon.Name='sidebrandicon'
+$brandTitle=New-Object Windows.Forms.Label; $brandTitle.Text='PC Control Center'; $brandTitle.Name='sidetitle'; $brandTitle.AutoSize=$true; $brandTitle.Location=New-Object Drawing.Point(56,20); $brandTitle.Font=New-Object Drawing.Font('Segoe UI Semibold',12.5)
+$brandSub=New-Object Windows.Forms.Label; $brandSub.Text="Version $appVersion"; $brandSub.Name='side'; $brandSub.AutoSize=$true; $brandSub.Location=New-Object Drawing.Point(58,45); $brandSub.Font=New-Object Drawing.Font('Segoe UI',8.5)
+$brand.Controls.AddRange(@($brandIcon,$brandTitle,$brandSub))
+$navList=New-Object Windows.Forms.FlowLayoutPanel; $navList.Dock='Fill'; $navList.FlowDirection='TopDown'; $navList.WrapContents=$false; $navList.Name='sidenav'; $navList.Padding=New-Object Windows.Forms.Padding(12,4,12,4); $navList.AutoScroll=$true
+$sideFoot=New-Object Windows.Forms.Panel; $sideFoot.Dock='Bottom'; $sideFoot.Height=104; $sideFoot.Name='sidefoot'
+$sideDrive=New-Object Windows.Forms.Label; $sideDrive.Name='side'; $sideDrive.Location=New-Object Drawing.Point(20,8); $sideDrive.Size=New-Object Drawing.Size(200,44); $sideDrive.Font=New-Object Drawing.Font('Segoe UI',8.5)
+$themeButton=New-Object Windows.Forms.Button; $themeButton.Location=New-Object Drawing.Point(12,56); $themeButton.Size=New-Object Drawing.Size(212,38); $themeButton.TextAlign='MiddleLeft'; $themeButton.TextImageRelation='ImageBeforeText'; $themeButton.Padding=New-Object Windows.Forms.Padding(10,0,0,0); Set-ButtonRole $themeButton 'nav'
+$themeButton.Add_Click({ try{ Switch-Theme }catch{ Alert $_.Exception.Message } })
+$sideFoot.Controls.AddRange(@($sideDrive,$themeButton))
+$sidebar.Controls.Add($navList); $sidebar.Controls.Add($sideFoot); $sidebar.Controls.Add($brand)
+$bottomBar=New-Object Windows.Forms.Panel; $bottomBar.Dock='Bottom'; $bottomBar.Height=42; $bottomBar.Name='surface'; $bottomBar.Padding=New-Object Windows.Forms.Padding(18,7,12,7)
+$busyBar=New-Object Windows.Forms.ProgressBar; $busyBar.Style='Marquee'; $busyBar.MarqueeAnimationSpeed=30; $busyBar.Dock='Left'; $busyBar.Width=120; $busyBar.Visible=$false
+$status=New-Object Windows.Forms.Label; $status.Dock='Fill'; $status.TextAlign='MiddleLeft'; $status.AutoEllipsis=$true; $status.Text='Ready'; $status.Padding=New-Object Windows.Forms.Padding(10,0,0,0)
+$barButtons=New-Object Windows.Forms.FlowLayoutPanel; $barButtons.Dock='Right'; $barButtons.AutoSize=$true; $barButtons.FlowDirection='RightToLeft'; $barButtons.WrapContents=$false; $barButtons.Name='surface'
+$barCancel=New-Object Windows.Forms.Button; $barCancel.Text='Cancel'; $barCancel.Size=New-Object Drawing.Size(90,28); $barCancel.Margin=New-Object Windows.Forms.Padding(4,0,0,0); $barCancel.Visible=$false; Set-ButtonRole $barCancel 'danger'
+$barCancel.Add_Click({ try{ Cancel-Task }catch{ Alert $_.Exception.Message } })
+$barDetails=New-Object Windows.Forms.Button; $barDetails.Text='Show details'; $barDetails.Size=New-Object Drawing.Size(116,28); $barDetails.Margin=New-Object Windows.Forms.Padding(4,0,0,0); $barDetails.Visible=$false; Set-ButtonRole $barDetails 'secondary'
+$barDetails.Add_Click({ $tabs.SelectedTab=$activityTab })
+$barButtons.Controls.AddRange(@($barCancel,$barDetails))
+$bottomBar.Controls.Add($status); $bottomBar.Controls.Add($busyBar); $bottomBar.Controls.Add($barButtons)
+$form.Controls.Add($main); $form.Controls.Add($bottomBar); $form.Controls.Add($sidebar)
+$script:pages=New-Object 'System.Collections.Generic.List[object]'
+function Tab-New([string]$name,[string]$title='',[string]$subtitle='',[int]$icon=0xE80F,[string]$nav=''){
+    $t=New-Object Windows.Forms.TabPage; $t.Text=$name; $t.Padding=New-Object Windows.Forms.Padding(18,0,18,12); $tabs.TabPages.Add($t)
+    $script:pages.Add([pscustomobject]@{Tab=$t;Title=$(if($title){$title}else{$name});Subtitle=$subtitle;Icon=$icon;NavText=$(if($nav){$nav}else{$name});Nav=$null})
+    $t
 }
-$summary=Text-Label 'No report loaded.' 12; $overviewBody.Controls.Add($summary)
-$overviewBody.Controls.Add((Text-Label 'Quick actions' 16 $true))
-$quick=Panel-Flow; $overviewBody.Controls.Add($quick)
-[void](Btn $quick 'Run storage audit' { Run-Audit })
-[void](Btn $quick 'Quick audit (C: only)' { Run-Audit $true })
-[void](Btn $quick 'Open latest report' { Open-Latest } $false)
-[void](Btn $quick 'Development folder' { Open-Local 'C:\Development' } $false)
-[void](Btn $quick 'Management logs' { Open-Local (Join-Path $root 'Logs') } $false)
-$overviewBody.Controls.Add((Text-Label 'No automatic deletion. Audits are read-only apart from their own reports. Keep a separate backup of important files.' 10))
-$overviewBar=Panel-Flow
-[void](Btn $overviewBar 'Refresh dashboard' { Refresh-All } $false)
-[void](Btn $overviewBar 'Import old D: history' { Start-Task 'Import previous history' ('& '+(Quote-PS (Join-Path $PSScriptRoot 'Import-History.ps1'))) })
-[void](Btn $overviewBar 'Create desktop shortcut' { New-Shortcut } $false)
-[void](Btn $overviewBar 'Register external drive' { Register-ExternalDrive } $false)
-[void](Btn $overviewBar 'Help (F1)' { Show-Help 'Overview' } $false)
-Tab-Layout $overview $overviewBody $overviewBar
+# Grids and other content sit on a rounded card.
+function Tab-Layout($tab,$content,$toolbar){
+    $toolbar.Dock='Top'
+    if($content -is [Windows.Forms.DataGridView] -or $content -is [Windows.Forms.TextBox]){
+        $card=New-Card; $card.Padding=New-Object Windows.Forms.Padding(2,6,2,6); $card.Margin=New-Object Windows.Forms.Padding(0)
+        $content.Dock='Fill'; $card.Tag.Body.Controls.Add($content); $tab.Controls.Add($card)
+    } else { $content.Dock='Fill'; $tab.Controls.Add($content) }
+    $tab.Controls.Add($toolbar)
+}
+# Insert a Top-docked panel directly below a page's toolbar.
+function Add-BelowToolbar($tab,$panel){ $panel.Dock='Top'; $tab.Controls.Add($panel); $tab.Controls.SetChildIndex($panel,1) }
+function Build-Nav([string[]]$order){
+    foreach($name in $order){
+        $p=$script:pages | Where-Object { $_.Tab.Text -eq $name } | Select-Object -First 1
+        if(-not $p){continue}
+        $b=New-Object Windows.Forms.Button; $b.Text='  '+$p.NavText; $b.TextAlign='MiddleLeft'; $b.ImageAlign='MiddleLeft'; $b.TextImageRelation='ImageBeforeText'
+        $b.Size=New-Object Drawing.Size(210,42); $b.Margin=New-Object Windows.Forms.Padding(0,1,0,1); $b.Padding=New-Object Windows.Forms.Padding(12,0,0,0); $b.Font=New-Object Drawing.Font('Segoe UI',10.5)
+        $b.Tag=$p.Tab; Set-ButtonRole $b 'nav'
+        $b.Add_Click({param($s,$e) $tabs.SelectedTab=$s.Tag})
+        $p.Nav=$b; $navList.Controls.Add($b)
+    }
+}
+function Update-Nav {
+    $cur=$tabs.SelectedTab
+    foreach($p in $script:pages){
+        if($p.Nav){
+            $active=($p.Tab -eq $cur)
+            Set-ButtonRole $p.Nav $(if($active){'navactive'}else{'nav'})
+            $old=$p.Nav.Image; $p.Nav.Image=New-GlyphBitmap $p.Icon $(if($active){$script:T.SidebarAccent}else{$script:T.SidebarInk}) 18; if($old){$old.Dispose()}
+        }
+        if($p.Tab -eq $cur){ $pageTitle.Text=$p.Title; $pageSub.Text=$p.Subtitle }
+    }
+}
+$tabs.Add_SelectedIndexChanged({ try{ Update-Nav; if($tabs.SelectedTab -eq $projectsTab -or $tabs.SelectedTab -eq $homeTab){ Invalidate-Charts }; if($tabs.SelectedTab -eq $helpTab -and $helpSplit.Width -gt 700 -and $helpSplit.SplitterDistance -lt 300){ $helpSplit.SplitterDistance=320 } }catch{} })
+[void](Primary (Btn $headerActions 'Refresh' { Refresh-All } $false))
+[void](Btn $headerActions 'Help  (F1)' { Show-ContextHelp } $false)
+
+# ---- Home: the dashboard --------------------------------------------------
+$homeTab=Tab-New 'Home' 'Home' 'Your PC at a glance' 0xE80F
+$homeScroll=New-Object Windows.Forms.Panel; $homeScroll.Dock='Fill'; $homeScroll.AutoScroll=$true
+$homeGrid=New-Object Windows.Forms.TableLayoutPanel; $homeGrid.Dock='Top'; $homeGrid.Height=1000; $homeGrid.ColumnCount=2; $homeGrid.RowCount=4
+[void]$homeGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',50))); [void]$homeGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',50)))
+# Rows: KPIs, quick actions, charts, space + attention.
+foreach($h in @(140,128,320,340)){ [void]$homeGrid.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',$h))) }
+$homeGrid.Height=940
+$kpiRow=New-Object Windows.Forms.TableLayoutPanel; $kpiRow.Dock='Fill'; $kpiRow.ColumnCount=4; $kpiRow.RowCount=1; $kpiRow.Margin=New-Object Windows.Forms.Padding(0)
+foreach($i in 1..4){ [void]$kpiRow.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',25))) }
+$kpiFree=New-Kpi 'Free space on C:' 0xEDA2; $kpiExt=New-Kpi 'External drive' 0xE88E; $kpiProj=New-Kpi 'Projects' 0xE8B7; $kpiCheck=New-Kpi 'Last storage check' 0xE81C
+$kpiRow.Controls.Add($kpiFree,0,0); $kpiRow.Controls.Add($kpiExt,1,0); $kpiRow.Controls.Add($kpiProj,2,0); $kpiRow.Controls.Add($kpiCheck,3,0)
+$homeGrid.Controls.Add($kpiRow,0,0); $homeGrid.SetColumnSpan($kpiRow,2)
+$drivesCard=New-Card 'Drives' 'Live usage of your internal SSD and external drive'
+$donutChart=New-Chart { param($g,$w,$h,$data)
+    if($null -eq $data){return}
+    $n=@($data).Count; $colW=$w/[Math]::Max(1,$n)
+    $d=[Math]::Max(60,[Math]::Min($h-58,$colW-40)); $i=0
+    foreach($dr in $data){
+        $x=$colW*$i+($colW-$d)/2
+        Draw-Donut $g $x 0 $d $dr
+        Draw-Text $g $dr.Title 10.5 $script:T.Ink ($colW*$i+$colW/2) ($d+6) 'Center' $true ($colW-8)
+        Draw-Text $g $dr.Detail 9 $script:T.Muted ($colW*$i+$colW/2) ($d+28) 'Center' $false ($colW-8)
+        $i++
+    }
+}
+$drivesCard.Tag.Body.Controls.Add($donutChart); $homeGrid.Controls.Add($drivesCard,0,2)
+$historyCard=New-Card 'Used space over time' 'From your storage checks (GB used)'
+$lineChart=New-Chart { param($g,$w,$h,$data) if($data){ Draw-LineChart $g $w $h $data } }
+$historyCard.Tag.Body.Controls.Add($lineChart); $homeGrid.Controls.Add($historyCard,1,2)
+$spaceCard=New-Card 'What uses space on C:' 'Largest top-level folders in your latest storage check'
+$barsChart=New-Chart { param($g,$w,$h,$data) if($data){ Draw-HBars $g $w $h $data } }
+$spaceCard.Tag.Body.Controls.Add($barsChart); $homeGrid.Controls.Add($spaceCard,0,3)
+$attentionCard=New-Card 'Needs your attention' 'Things worth a look, with a shortcut to each'
+$attention=New-Object Windows.Forms.FlowLayoutPanel; $attention.Dock='Fill'; $attention.FlowDirection='TopDown'; $attention.WrapContents=$false; $attention.AutoScroll=$true
+$attentionCard.Tag.Body.Controls.Add($attention); $homeGrid.Controls.Add($attentionCard,1,3)
+$actionsCard=New-Card 'What would you like to do?'
+$actionTiles=New-Object Windows.Forms.FlowLayoutPanel; $actionTiles.Dock='Fill'; $actionTiles.WrapContents=$true
+$actionsCard.Tag.Body.Controls.Add($actionTiles); $homeGrid.Controls.Add($actionsCard,0,1); $homeGrid.SetColumnSpan($actionsCard,2)
+function Add-ActionTile([string]$text,[int]$icon,[scriptblock]$action,[string]$role='tile',[bool]$lock=$true){
+    $b=New-Object Windows.Forms.Button; $b.Text='  '+$text; $b.Size=New-Object Drawing.Size(226,62); $b.Margin=New-Object Windows.Forms.Padding(0,0,12,10)
+    $b.TextAlign='MiddleLeft'; $b.ImageAlign='MiddleLeft'; $b.TextImageRelation='ImageBeforeText'; $b.Padding=New-Object Windows.Forms.Padding(12,0,0,0)
+    Set-ButtonRole $b $role; $b.Tag=@{Action=$action;Icon=$icon}
+    $b.Add_Click({param($s,$e) try{ & $s.Tag.Action }catch{ Alert $_.Exception.Message }})
+    $actionTiles.Controls.Add($b); if($lock){$script:busyButtons.Add($b)}
+}
+Add-ActionTile 'Check storage now' 0xE721 { Run-Audit $true } 'primary'
+Add-ActionTile 'Free up space' 0xEA99 { $tabs.SelectedTab=$cleanupTab } 'tile' $false
+Add-ActionTile 'Manage projects' 0xE8B7 { $tabs.SelectedTab=$projectsTab } 'tile' $false
+Add-ActionTile 'Install or remove apps' 0xE71D { $tabs.SelectedTab=$softwareTab } 'tile' $false
+Add-ActionTile 'Read the handbook' 0xE897 { Show-Help 'Help' } 'tile' $false
+$homeScroll.Controls.Add($homeGrid)
+$homeTab.Controls.Add($homeScroll)
+$homeScroll.Add_Resize({ param($s,$e) $homeGrid.Width=$s.ClientSize.Width })
+# Five action tiles share the row width.
+$actionTiles.Add_Resize({ param($s,$e) $w=[Math]::Max(160,[int][Math]::Floor(($s.ClientSize.Width-5*12-6)/5)); foreach($b in $s.Controls){ $b.Width=$w } })
 # Audit history and detailed views
-$reportsTab=Tab-New 'Storage & reports'; $reportsBar=Panel-Flow
-$reportsBar.Controls.Add((Text-Label 'Audit snapshot'))
+$reportsTab=Tab-New 'Storage & reports' 'Storage' 'Explore what uses space, from any storage check' 0xEDA2 'Storage'; $reportsBar=Panel-Flow
+$reportsBar.Controls.Add((Text-Label 'Storage check'))
 $reportPick=New-Object Windows.Forms.ComboBox; $reportPick.DropDownStyle='DropDownList'; $reportPick.Width=385; $reportsBar.Controls.Add($reportPick)
 $reportGrid=Grid-New
-[void](Btn $reportsBar 'Run audit' { Run-Audit })
+[void](Primary (Btn $reportsBar 'Check storage now' { Run-Audit $true }))
+[void](Btn $reportsBar 'Full check (C: + D:)' { Run-Audit })
 [void](Btn $reportsBar 'Open HTML' { if($script:selectedAudit){Open-Local (Join-Path $script:selectedAudit 'Report.html')}else{throw 'No completed audit.'} } $false)
 [void](Btn $reportsBar 'Open report folder' { if($script:selectedAudit){Open-Local $script:selectedAudit}else{throw 'No completed audit.'} } $false)
 $viewBar=Panel-Flow; $viewBar.Controls.Add((Text-Label 'View'))
@@ -188,9 +326,8 @@ $viewInfo=Text-Label '' 9; $viewBar.Controls.Add($viewInfo)
 $reportBars=Panel-Flow 'TopDown'; $reportBars.WrapContents=$false; $reportBars.Controls.Add($reportsBar); $reportBars.Controls.Add($viewBar)
 Tab-Layout $reportsTab $reportGrid $reportBars
 # History and arbitrary snapshot comparison (read-only except optional labels).
-$historyTab=Tab-New 'Audit history'
+$historyTab=Tab-New 'Audit history' 'History' 'Compare storage checks to see what changed' 0xE81C 'History'
 $historyBar=Panel-Flow 'TopDown'; $historyBar.WrapContents=$false
-$historyBar.Controls.Add((Text-Label 'Audit history and comparison' 15 $true))
 $compareRow=Panel-Flow; $historyBar.Controls.Add($compareRow)
 $compareRow.Controls.Add((Text-Label 'From'))
 $compareFrom=New-Object Windows.Forms.ComboBox; $compareFrom.DropDownStyle='DropDownList'; $compareFrom.Width=370; $compareRow.Controls.Add($compareFrom)
@@ -198,7 +335,7 @@ $compareRow.Controls.Add((Text-Label 'To'))
 $compareTo=New-Object Windows.Forms.ComboBox; $compareTo.DropDownStyle='DropDownList'; $compareTo.Width=370; $compareRow.Controls.Add($compareTo)
 $compareActions=Panel-Flow; $historyBar.Controls.Add($compareActions)
 [void](Btn $compareActions 'Baseline to latest' { Select-Comparison $true; Compare-Audits 'Drives' } $false)
-[void](Btn $compareActions 'Previous to latest' { Select-Comparison $false; Compare-Audits 'Drives' } $false)
+[void](Primary (Btn $compareActions 'Previous to latest' { Select-Comparison $false; Compare-Audits 'Drives' } $false))
 [void](Btn $compareActions 'Compare drives' { Compare-Audits 'Drives' } $false)
 [void](Btn $compareActions 'Compare folders' { Compare-Audits 'Folders' } $false)
 [void](Btn $compareActions 'Compare apps' { Compare-Audits 'Apps' } $false)
@@ -211,14 +348,13 @@ $auditNameInput=Box-Input $nameRow 290
 $historyInfo=Text-Label 'Choose two completed audits to compare.' 10; $historyBar.Controls.Add($historyInfo)
 $historyGrid=Grid-New; Tab-Layout $historyTab $historyGrid $historyBar
 # Software
-$softwareTab=Tab-New 'Software'; $softwareBar=Panel-Flow 'TopDown'; $softwareBar.WrapContents=$false
-$softwareBar.Controls.Add((Text-Label 'Tracked Winget operations' 15 $true))
+$softwareTab=Tab-New 'Software' 'Apps' 'Install and remove apps with before/after tracking' 0xE71D 'Apps'; $softwareBar=Panel-Flow 'TopDown'; $softwareBar.WrapContents=$false
 $softwareRow=Panel-Flow; $softwareBar.Controls.Add($softwareRow); $softwareRow.Controls.Add((Text-Label 'Package ID'))
 $package=New-Object Windows.Forms.ComboBox; $package.Width=260; $package.DropDownStyle='DropDown'
 [void]$package.Items.AddRange([object[]]@('Git.Git','Microsoft.VisualStudioCode','astral-sh.uv','OpenJS.NodeJS.LTS','GitHub.cli','Microsoft.PowerShell','7zip.7zip','Valve.Steam','Unity.UnityHub','Docker.DockerDesktop'))
 $softwareRow.Controls.Add($package)
 [void](Btn $softwareRow 'Package details' { Package-Details })
-[void](Btn $softwareRow 'Install' { Package-Action 'install' })
+[void](Primary (Btn $softwareRow 'Install' { Package-Action 'install' }))
 [void](Btn $softwareRow 'Uninstall' { Package-Action 'uninstall' })
 $locRow=Panel-Flow; $softwareBar.Controls.Add($locRow); $locRow.Controls.Add((Text-Label 'Optional install folder'))
 $location=Box-Input $locRow 300
@@ -229,21 +365,28 @@ $location=Box-Input $locRow 300
 $softwareBar.Controls.Add((Text-Label 'Installers may ignore the preferred path. Winget may require an interactive agreement or elevation. No agreements are accepted silently.' 9))
 $softwareGrid=Grid-New; Tab-Layout $softwareTab $softwareGrid $softwareBar
 # Cleanup
-$cleanupTab=Tab-New 'Cleanup'; $cleanupBar=Panel-Flow 'TopDown'; $cleanupBar.WrapContents=$false
-$cleanupBar.Controls.Add((Text-Label 'Regeneratable project dependencies' 15 $true))
+$cleanupTab=Tab-New 'Cleanup' 'Clean up' 'Safely remove dependency folders that can be rebuilt from lockfiles' 0xEA99 'Clean up'; $cleanupBar=Panel-Flow 'TopDown'; $cleanupBar.WrapContents=$false
 $cleanRow=Panel-Flow; $cleanupBar.Controls.Add($cleanRow)
 [void](Btn $cleanRow 'Refresh candidates' { Refresh-Cleanup } $false)
-[void](Btn $cleanRow 'Preview selected' { Cleanup-Action $false })
-[void](Btn $cleanRow 'Delete selected' { Cleanup-Action $true })
+[void](Primary (Btn $cleanRow 'Preview selected' { Cleanup-Action $false }))
+$cleanDelete=Btn $cleanRow 'Delete selected' { Cleanup-Action $true }; Set-ButtonRole $cleanDelete 'danger'
 [void](Btn $cleanRow 'Open selected folder' { Open-Local (Selected-Candidate) } $false)
 [void](Btn $cleanRow 'Cleanup history' { Open-Local (Join-Path $root 'Logs\Cleanup') } $false)
 $cleanupBar.Controls.Add((Text-Label 'From the latest completed audit only. Preview first. Deletion is permanent; close related apps and back up custom data. Links and unsafe trees are refused.' 9))
 $cleanupGrid=Grid-New; Tab-Layout $cleanupTab $cleanupGrid $cleanupBar
+# Summary: how much could be freed, largest candidates as bars.
+$cleanSummary=New-Object Windows.Forms.TableLayoutPanel; $cleanSummary.Height=210; $cleanSummary.ColumnCount=2; $cleanSummary.Margin=New-Object Windows.Forms.Padding(0)
+[void]$cleanSummary.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Absolute',300))); [void]$cleanSummary.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',100)))
+$kpiClean=New-Kpi 'You could free up to' 0xEA99
+$cleanChartCard=New-Card 'Largest rebuildable folders'
+$cleanChart=New-Chart { param($g,$w,$h,$data) if($data){ Draw-HBars $g $w $h $data } }
+$cleanChartCard.Tag.Body.Controls.Add($cleanChart)
+$cleanSummary.Controls.Add($kpiClean,0,0); $cleanSummary.Controls.Add($cleanChartCard,1,0)
+Add-BelowToolbar $cleanupTab $cleanSummary
 # Development configuration
-$configTab=Tab-New 'Development'; $configBar=Panel-Flow 'TopDown'; $configBar.WrapContents=$false
-$configBar.Controls.Add((Text-Label 'Development storage paths' 15 $true))
+$configTab=Tab-New 'Development' 'Developer setup' 'Where your package caches, SDKs and WSL live' 0xE943 'Developer'; $configBar=Panel-Flow 'TopDown'; $configBar.WrapContents=$false
 $configRow=Panel-Flow; $configBar.Controls.Add($configRow)
-[void](Btn $configRow 'Verify paths' { Refresh-Config } $false)
+[void](Primary (Btn $configRow 'Verify paths' { Refresh-Config } $false))
 [void](Btn $configRow 'Set offline-safe C: paths' { Restore-DevelopmentPaths })
 [void](Btn $configRow 'Open configuration' { Open-Local (Join-Path $root 'Configuration') } $false)
 [void](Btn $configRow 'Open projects' { Open-Local 'D:\Development\Projects' } $false)
@@ -254,10 +397,9 @@ $configRow2=Panel-Flow; $configBar.Controls.Add($configRow2)
 $configBar.Controls.Add((Text-Label 'Expected vs persistent user environment variables. Restore configured paths only when needed. It backs up values and does not migrate files.' 9))
 $configGrid=Grid-New; Tab-Layout $configTab $configGrid $configBar
 # Projects and tool inventory
-$projectsTab=Tab-New 'Projects'; $projectsBar=Panel-Flow 'TopDown'; $projectsBar.WrapContents=$false
-$projectsBar.Controls.Add((Text-Label 'Project Manager | active C: projects, external and archived projects' 15 $true))
+$projectsTab=Tab-New 'Projects' 'Projects' 'Your code projects: size, Git status, archive and restore' 0xE8B7 'Projects'; $projectsBar=Panel-Flow 'TopDown'; $projectsBar.WrapContents=$false
 $projectRow=Panel-Flow; $projectsBar.Controls.Add($projectRow)
-[void](Btn $projectRow 'Scan projects' { Scan-Projects })
+[void](Primary (Btn $projectRow 'Scan projects' { Scan-Projects }))
 [void](Btn $projectRow 'Open folder' { Open-Local (Selected-Project).Path } $false)
 [void](Btn $projectRow 'Open in VS Code' { Open-ProjectCode } $false)
 [void](Btn $projectRow 'Project details' { Show-ProjectDetails } $false)
@@ -268,17 +410,28 @@ $projectRow2=Panel-Flow; $projectsBar.Controls.Add($projectRow2)
 [void](Btn $projectRow2 'Remove local copy...' { Start-RemoveSource })
 [void](Btn $projectRow2 'Copy / restore to C:...' { Start-ProjectRestore })
 [void](Btn $projectRow2 'Verify archive' { Start-ArchiveVerify })
-[void](Btn $projectRow2 'Help' { Show-Help 'Projects' } $false)
 $projectRow3=Panel-Flow; $projectsBar.Controls.Add($projectRow3); $projectRow3.Controls.Add((Text-Label 'Show'))
 $projectView=New-Object Windows.Forms.ComboBox; $projectView.DropDownStyle='DropDownList'; $projectView.Width=170
 [void]$projectView.Items.AddRange([object[]]@('Projects','Archives')); $projectView.SelectedIndex=0; $projectRow3.Controls.Add($projectView)
 $projectRow3.Controls.Add((Text-Label 'Filter')); $projectFilter=Box-Input $projectRow3 220
 $projectInfo=Text-Label 'Click Scan projects to measure sizes and Git state (read-only).' 9; $projectRow3.Controls.Add($projectInfo)
 $projectsGrid=Grid-New; Tab-Layout $projectsTab $projectsGrid $projectsBar
-$devToolsTab=Tab-New 'Dev tools'; $devToolsBar=Panel-Flow 'TopDown'; $devToolsBar.WrapContents=$false
-$devToolsBar.Controls.Add((Text-Label 'Development tool and package inspection' 15 $true))
+# Summary: totals and where each project's space goes.
+$projSummary=New-Object Windows.Forms.TableLayoutPanel; $projSummary.Height=230; $projSummary.ColumnCount=2; $projSummary.Margin=New-Object Windows.Forms.Padding(0)
+[void]$projSummary.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Absolute',300))); [void]$projSummary.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',100)))
+$projStats=New-Object Windows.Forms.TableLayoutPanel; $projStats.Dock='Fill'; $projStats.RowCount=2; $projStats.Margin=New-Object Windows.Forms.Padding(0)
+[void]$projStats.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent',50))); [void]$projStats.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent',50)))
+$kpiProjSize=New-Kpi 'Total project size'; $kpiProjDeps=New-Kpi 'Rebuildable dependencies'
+foreach($k in @($kpiProjSize,$kpiProjDeps)){ $k.Tag.Value.Font=New-Object Drawing.Font('Segoe UI Semibold',16); $k.Tag.Value.Height=32; $k.Padding=New-Object Windows.Forms.Padding(16,8,16,6) }
+$projStats.Controls.Add($kpiProjSize,0,0); $projStats.Controls.Add($kpiProjDeps,0,1)
+$projChartCard=New-Card 'Where project space goes' 'Largest projects, split into source, dependencies and Git history'
+$projChart=New-Chart { param($g,$w,$h,$data) if($data){ Draw-StackedBars $g $w $h $data } }
+$projChartCard.Tag.Body.Controls.Add($projChart)
+$projSummary.Controls.Add($projStats,0,0); $projSummary.Controls.Add($projChartCard,1,0)
+Add-BelowToolbar $projectsTab $projSummary
+$devToolsTab=Tab-New 'Dev tools' 'Developer tools' 'Installed tools, Python versions, global packages and extensions' 0xEC7A 'Dev tools'; $devToolsBar=Panel-Flow 'TopDown'; $devToolsBar.WrapContents=$false
 $devToolsRow=Panel-Flow; $devToolsBar.Controls.Add($devToolsRow)
-[void](Btn $devToolsRow 'Refresh tools' { Refresh-DevTools } $false)
+[void](Primary (Btn $devToolsRow 'Refresh tools' { Refresh-DevTools } $false))
 [void](Btn $devToolsRow 'uv Python versions' { Start-Task 'uv Python versions' '& uv python list --only-installed; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' })
 [void](Btn $devToolsRow 'uv tools' { Start-Task 'uv tools' '& uv tool list; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' })
 [void](Btn $devToolsRow 'npm global packages' { Start-Task 'npm global packages' '& npm.cmd list -g --depth=0; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}' })
@@ -287,7 +440,7 @@ $devToolsRow=Panel-Flow; $devToolsBar.Controls.Add($devToolsRow)
 $devToolsBar.Controls.Add((Text-Label 'Tool paths come from this dashboard process. Restart after installs or user environment changes.' 9))
 $devToolsGrid=Grid-New; Tab-Layout $devToolsTab $devToolsGrid $devToolsBar
 # System utilities
-$systemTab=Tab-New 'System'; $systemBar=Panel-Flow 'TopDown'; $systemBar.WrapContents=$false
+$systemTab=Tab-New 'System' 'System' 'Windows settings, maintenance and optimization' 0xE7F4 'System'; $systemBar=Panel-Flow 'TopDown'; $systemBar.WrapContents=$false
 $systemBody=Panel-Flow 'TopDown'; $systemBody.AutoSize=$false; $systemBody.WrapContents=$false; $systemBody.AutoScroll=$true
 $systemBody.Controls.Add((Text-Label 'Windows controls' 16 $true))
 $sysRow=Panel-Flow; $systemBody.Controls.Add($sysRow)
@@ -308,15 +461,17 @@ $toolsRow=Panel-Flow; $systemBody.Controls.Add($toolsRow)
 [void](Btn $toolsRow 'Dashboard files' { Open-Local $PSScriptRoot } $false)
 Tab-Layout $systemTab $systemBody $systemBar
 # Help & Documentation: the PC Management Handbook (Docs\Handbook.md).
-$helpTab=Tab-New 'Help'
-$helpSplit=New-Object Windows.Forms.SplitContainer; $helpSplit.Dock='Fill'; $helpSplit.SplitterDistance=330; $helpSplit.FixedPanel='Panel1'
+$helpTab=Tab-New 'Help' 'Help' 'Your PC Management Handbook: search it, copy commands' 0xE897 'Help'
+$helpSplit=New-Object Windows.Forms.SplitContainer; $helpSplit.Dock='Fill'; $helpSplit.FixedPanel='Panel1'; $helpSplit.Panel1MinSize=240
+# SplitterDistance only sticks once the control has its real size.
+$helpTab.Add_Resize({ param($s,$e) if($helpSplit.Width -gt 700 -and $helpSplit.SplitterDistance -lt 300){ $helpSplit.SplitterDistance=320 } })
 $helpSearchBar=Panel-Flow 'TopDown'; $helpSearchBar.WrapContents=$false; $helpSearchBar.Dock='Top'
 $helpSearchBar.Controls.Add((Text-Label 'Search the handbook' 11 $true))
 $helpSearch=Box-Input $helpSearchBar 290
 $helpCount=Text-Label '' 9; $helpSearchBar.Controls.Add($helpCount)
 $helpList=New-Object Windows.Forms.ListBox; $helpList.Dock='Fill'; $helpList.IntegralHeight=$false; $helpList.Font=New-Object Drawing.Font('Segoe UI',10)
 $helpSplit.Panel1.Controls.Add($helpList); $helpSplit.Panel1.Controls.Add($helpSearchBar)
-$helpView=New-Object Windows.Forms.RichTextBox; $helpView.Dock='Fill'; $helpView.ReadOnly=$true; $helpView.BackColor=[Drawing.Color]::White; $helpView.BorderStyle='None'; $helpView.DetectUrls=$true
+$helpView=New-Object Windows.Forms.RichTextBox; $helpView.Dock='Fill'; $helpView.ReadOnly=$true; $helpView.BorderStyle='None'; $helpView.DetectUrls=$true
 $helpView.Add_LinkClicked({param($s,$e) if($e.LinkText -match '^https://'){Start-Process $e.LinkText}})
 $helpCmdBar=Panel-Flow; $helpCmdBar.Dock='Bottom'
 $helpCmdBar.Controls.Add((Text-Label 'Commands in this section'))
@@ -328,18 +483,75 @@ $helpSplit.Panel2.Controls.Add($helpView); $helpSplit.Panel2.Controls.Add($helpC
 $helpTab.Controls.Add($helpSplit)
 $helpTab.Controls.Add((New-Object Windows.Forms.Label -Property @{Text='Press F1 on any tab for the matching handbook section. Commands are copied, never run automatically: read them before pasting into a terminal.';Dock='Top';Height=26;Padding=(New-Object Windows.Forms.Padding(8,6,8,0))}))
 # Activity
-$activityTab=Tab-New 'Activity'; $activityBar=Panel-Flow
+$activityTab=Tab-New 'Activity' 'Activity' 'Live output of the current or last operation' 0xE9D9 'Activity'; $activityBar=Panel-Flow
 $cancelButton=Btn $activityBar 'Cancel operation' { Cancel-Task } $false
-$cancelButton.BackColor=[Drawing.Color]::FromArgb(176,48,48); $cancelButton.Enabled=$false
+Set-ButtonRole $cancelButton 'danger'; $cancelButton.Enabled=$false
 [void](Btn $activityBar 'Open task logs' { Open-Local (Join-Path $root 'Logs\Dashboard') } $false)
-[void](Btn $activityBar 'Back to overview' { $tabs.SelectedTab=$overview } $false)
-$activity=New-Object Windows.Forms.TextBox; $activity.Multiline=$true; $activity.ReadOnly=$true; $activity.ScrollBars='Both'; $activity.WordWrap=$false; $activity.Font=New-Object Drawing.Font('Consolas',10); $activity.BackColor=[Drawing.Color]::White; $activity.Text='Ready. Start an operation using the dashboard.'
+[void](Btn $activityBar 'Back to Home' { $tabs.SelectedTab=$homeTab } $false)
+$activity=New-Object Windows.Forms.TextBox; $activity.Multiline=$true; $activity.ReadOnly=$true; $activity.ScrollBars='Both'; $activity.WordWrap=$false; $activity.Font=New-Object Drawing.Font('Consolas',10); $activity.Text='Ready. Start an operation using the dashboard.'
 Tab-Layout $activityTab $activity $activityBar
+# Settings: external drive, appearance, maintenance.
+$settingsTab=Tab-New 'Settings' 'Settings' 'External drive, appearance and app maintenance' 0xE713 'Settings'
+$settingsFlow=New-Object Windows.Forms.FlowLayoutPanel; $settingsFlow.Dock='Fill'; $settingsFlow.FlowDirection='TopDown'; $settingsFlow.WrapContents=$false; $settingsFlow.AutoScroll=$true; $settingsFlow.Padding=New-Object Windows.Forms.Padding(0,4,0,0)
+function New-SettingsCard([string]$title,[string]$sub,[int]$height){ $c=New-Card $title $sub; $c.Dock='None'; $c.Size=New-Object Drawing.Size(820,$height); $c.Margin=New-Object Windows.Forms.Padding(0,0,0,14); $settingsFlow.Controls.Add($c); $c }
+$extCard=New-SettingsCard 'External drive' 'Only the registered drive is ever used for archives. Any other device on the same letter is treated as offline.' 170
+$extInfo=New-Object Windows.Forms.Label; $extInfo.Dock='Top'; $extInfo.Height=48; $extInfo.Font=New-Object Drawing.Font('Segoe UI',10)
+$extButtons=Panel-Flow; $extButtons.Dock='Top'; $extButtons.Padding=New-Object Windows.Forms.Padding(0)
+[void](Primary (Btn $extButtons 'Register connected drive' { Register-ExternalDrive } $false))
+[void](Btn $extButtons 'Open archive folder' { Open-Local (Get-PccSettings).ArchiveRoot } $false)
+$extCard.Tag.Body.Controls.Add($extButtons); $extCard.Tag.Body.Controls.Add($extInfo)
+$lookCard=New-SettingsCard 'Appearance' 'Choose a light or dark look. Saved for next time.' 130
+$lookButtons=Panel-Flow; $lookButtons.Dock='Top'; $lookButtons.Padding=New-Object Windows.Forms.Padding(0)
+$lightBtn=Btn $lookButtons 'Light' { Switch-Theme 'Light' } $false; $darkBtn=Btn $lookButtons 'Dark' { Switch-Theme 'Dark' } $false
+$lookCard.Tag.Body.Controls.Add($lookButtons)
+$maintCard=New-SettingsCard 'Maintenance' 'Shortcuts, history import and a self-test of this application.' 150
+$maintButtons=Panel-Flow; $maintButtons.Dock='Top'; $maintButtons.Padding=New-Object Windows.Forms.Padding(0)
+[void](Btn $maintButtons 'Create desktop shortcut' { New-Shortcut } $false)
+[void](Btn $maintButtons 'Import old D: history' { Start-Task 'Import previous history' ('& '+(Quote-PS (Join-Path $PSScriptRoot 'Import-History.ps1'))) })
+[void](Btn $maintButtons 'Run self-test' { Start-SelfTest })
+[void](Btn $maintButtons 'Open logs' { Open-Local (Join-Path $root 'Logs') } $false)
+[void](Btn $maintButtons 'Open configuration' { Open-Local (Join-Path $root 'Configuration') } $false)
+$maintCard.Tag.Body.Controls.Add($maintButtons)
+$aboutCard=New-SettingsCard 'About' '' 150
+$aboutText=New-Object Windows.Forms.Label; $aboutText.Dock='Fill'; $aboutText.Name='muted'
+$aboutText.Text="PC Control Center $appVersion. Runs locally: no service, no network listener, no automatic deletion.`r`nApplication: $PSScriptRoot`r`nData: $root (Logs, Archives, Configuration)`r`nThe previous version 1.2.0 remains available in PC-Control-Center-v1.2.0."
+$aboutCard.Tag.Body.Controls.Add($aboutText)
+$settingsTab.Controls.Add($settingsFlow)
+function Start-SelfTest {
+    $runner=Join-Path $PSScriptRoot 'Tests\Run-Tests.ps1'
+    if(-not (Test-Path -LiteralPath $runner)){throw 'Tests are not included in this installation.'}
+    Start-Task 'Self-test (automated tests, temporary folders only)' ('& '+(Quote-PS $runner)+'; if($LASTEXITCODE -ne 0){throw "Some tests failed."}')
+}
+function Switch-Theme([string]$name=''){
+    if(-not $name){ $name=if($script:ThemeName -eq 'Dark'){'Light'}else{'Dark'} }
+    Set-UiTheme $name
+    $script:bg=$script:T.Bg; $script:ink=$script:T.Ink; $script:blue=$script:T.Accent
+    try{ $s=Get-PccSettings; $s.Theme=$name; Save-PccSettings $s }catch{ Set-Status "Theme not saved: $($_.Exception.Message)" 'warn' }
+    Apply-AppTheme
+    Refresh-Home
+    if($script:helpCurrent){ Show-HelpSection $script:helpCurrent }
+}
+# Theme everything, then restore roles that Apply-Theme cannot infer.
+function Apply-AppTheme {
+    $form.SuspendLayout()
+    try {
+        Apply-Theme $form
+        foreach($b in $actionTiles.Controls){ $ic=if($b.Name -eq 'primary'){$script:T.AccentInk}else{$script:T.Accent}; $old=$b.Image; $b.Image=New-GlyphBitmap ([int]$b.Tag.Icon) $ic 22; if($old){$old.Dispose()} }
+        $old=$brandIcon.Image; $brandIcon.Image=New-GlyphBitmap 0xE7F4 $script:T.SidebarAccent 28; if($old){$old.Dispose()}
+        $themeButton.Text=if($script:ThemeName -eq 'Dark'){'  Light mode'}else{'  Dark mode'}
+        $old=$themeButton.Image; $themeButton.Image=New-GlyphBitmap $(if($script:ThemeName -eq 'Dark'){0xE706}else{0xE708}) $script:T.SidebarInk 18; if($old){$old.Dispose()}
+        Set-ButtonRole $lightBtn $(if($script:ThemeName -eq 'Light'){'primary'}else{'secondary'}); Set-ButtonRole $darkBtn $(if($script:ThemeName -eq 'Dark'){'primary'}else{'secondary'})
+        $pageHeader.BackColor=$script:T.Bg; $bottomBar.BackColor=$script:T.Surface
+        Update-Nav
+        Invalidate-Charts
+    } finally { $form.ResumeLayout() }
+}
+function Invalidate-Charts { foreach($c in @($donutChart,$lineChart,$barsChart,$projChart,$cleanChart)){ $c.Invalidate() } }
 # Actions and report loading. All long-running operations use the worker above.
 function Run-Audit([bool]$localOnly=$false) {
     $cmd='& '+(Quote-PS (Join-Path $engine 'Audit-PC.ps1'))
     if($localOnly){$cmd+=' -LocalOnly'}
-    Start-Task $(if($localOnly){'Storage audit (C: only)'}else{'Storage audit'}) $cmd $null 'The cancelled audit is kept as Incomplete and is never used as a baseline or comparison.'
+    Start-Task $(if($localOnly){'Storage audit (C: only)'}else{'Storage audit'}) $cmd $null 'The cancelled audit is kept as Incomplete and is never used as a baseline or comparison.' $true
 }
 function Get-AuditRuns {
     $path=Join-Path $root 'Logs\Audits'
@@ -543,6 +755,130 @@ function Refresh-Cleanup {
     $rows=@();if($latest){$rows=@(Read-CsvSafe (Join-Path $latest.FullName 'CleanupCandidates.csv'))}
     if(-not (Test-ExternalDrive)){$rows=@($rows | Where-Object {$_.Path -notmatch '^D:\\'})}
     Fill-Grid $cleanupGrid $rows @('Path','Kind','GiB') 1000
+    $total=[long]0; foreach($r in $rows){ $total+=[long]$r.Bytes }
+    $script:cleanupBytes=$total; $script:cleanupCount=$rows.Count
+    if($rows.Count){ Set-Kpi $kpiClean (Format-Size $total) "$($rows.Count) dependency folder(s) that can be rebuilt" 'good' }
+    else{ Set-Kpi $kpiClean '0 GB' $(if($latest){'Nothing to clean in the latest storage check'}else{'Run a storage check first'}) '' }
+    $items=@(foreach($r in @($rows | Sort-Object {[long]$_.Bytes} -Descending | Select-Object -First 5)){ @{Label=(Get-ShortPath $r.Path);Value=[double]$r.Bytes;Display=(Format-Size ([long]$r.Bytes))} })
+    Set-ChartData $cleanChart @{Items=$items;Empty='No rebuildable dependency folders found in the latest storage check.'}
+}
+# ---- Formatting helpers for people, not engineers --------------------------
+function Format-Size([long]$b){
+    if($b -ge 100GB){'{0:N0} GB' -f ($b/1GB)}elseif($b -ge 1GB){'{0:N1} GB' -f ($b/1GB)}elseif($b -ge 1MB){'{0:N0} MB' -f ($b/1MB)}elseif($b -gt 0){'{0:N0} KB' -f [Math]::Max(1,$b/1KB)}else{'0 GB'}
+}
+function Get-ShortPath([string]$p){ if($p.Length -le 46){$p}else{ $parts=$p.Split('\'); if($parts.Count -gt 3){ $parts[0]+'\...\'+$parts[-2]+'\'+$parts[-1] }else{$p} } }
+function Format-Ago([datetime]$t){
+    $d=(Get-Date)-$t
+    if($d.TotalMinutes -lt 1){'just now'}elseif($d.TotalMinutes -lt 60){"$([int]$d.TotalMinutes) min ago"}elseif($d.TotalHours -lt 24){"$([int]$d.TotalHours) h ago"}elseif($d.TotalDays -lt 2){'yesterday'}else{"$([int]$d.TotalDays) days ago"}
+}
+function Get-AuditTime($report){
+    if($report.Name -match '^Audit-(\d{8}-\d{6})-'){ try{ return [datetime]::ParseExact($Matches[1],'yyyyMMdd-HHmmss',[Globalization.CultureInfo]::InvariantCulture) }catch{} }
+    $report.CreationTime
+}
+# Top-level folders of C: from the latest audit, cached per audit (the CSV is ~8 MB).
+$script:topFolderCache=@{Audit='';Items=@();Total=[long]0}
+function Get-TopFolders {
+    $latest=$script:reports | Select-Object -First 1
+    if(-not $latest){ return $script:topFolderCache }
+    if($script:topFolderCache.Audit -ne $latest.Name){
+        $rows=New-Object 'System.Collections.Generic.List[object]'; $total=[long]0
+        foreach($f in @(Read-CsvSafe (Join-Path $latest.FullName 'Folders.csv'))){
+            if($f.Path -eq 'C:\'){ $total=[long]$f.Bytes }
+            elseif($f.Path -match '^C:\\[^\\]+$'){ $rows.Add([pscustomobject]@{Path=$f.Path;Bytes=[long]$f.Bytes}) }
+        }
+        $script:topFolderCache=@{Audit=$latest.Name;Items=$rows.ToArray();Total=$total;Time=(Get-AuditTime $latest)}
+    }
+    $script:topFolderCache
+}
+function Add-Attention([string]$state,[string]$text,[string]$action='',[scriptblock]$go=$null){
+    $row=New-Object Windows.Forms.TableLayoutPanel; $row.ColumnCount=3; $row.Height=46; $row.Width=[Math]::Max(300,$attention.ClientSize.Width-24); $row.Margin=New-Object Windows.Forms.Padding(0,0,0,4)
+    [void]$row.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Absolute',26))); [void]$row.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',100))); [void]$row.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Absolute',96)))
+    $dot=New-Object Windows.Forms.Label; $dot.Text=[string][char]0x25CF; $dot.Font=New-Object Drawing.Font('Segoe UI',12); $dot.Dock='Fill'; $dot.TextAlign='MiddleCenter'
+    $dot.ForeColor=switch($state){'good'{$script:T.Good}'warn'{$script:T.Warn}'bad'{$script:T.Bad}default{$script:T.Accent}}
+    $lbl=New-Object Windows.Forms.Label; $lbl.Text=$text; $lbl.Dock='Fill'; $lbl.TextAlign='MiddleLeft'; $lbl.ForeColor=$script:T.Ink; $lbl.Font=New-Object Drawing.Font('Segoe UI',9.75)
+    $row.Controls.Add($dot,0,0); $row.Controls.Add($lbl,1,0)
+    if($go){ $b=New-Object Windows.Forms.Button; $b.Text=$action; $b.Dock='Fill'; $b.Margin=New-Object Windows.Forms.Padding(4,7,0,7); Set-ButtonRole $b 'secondary'; $b.Tag=$go; $b.Add_Click({param($s,$e) try{ & $s.Tag }catch{ Alert $_.Exception.Message }}); $row.Controls.Add($b,2,0) }
+    $row.BackColor=$script:T.Surface
+    $attention.Controls.Add($row)
+}
+function Refresh-Home {
+    $settings=Get-PccSettings; $ext=$settings.ExternalDrive; $online=Test-ExternalDrive
+    $drives=@(Get-DriveSnapshot)
+    # Drive donuts and KPIs.
+    $donuts=New-Object 'System.Collections.Generic.List[object]'
+    $c=$drives | Where-Object Drive -eq 'C' | Select-Object -First 1
+    if($c){
+        $frac=$c.UsedBytes/[double]$c.TotalBytes; $state=if($c.FreeBytes -lt 50GB){'bad'}elseif($c.FreeBytes -lt 150GB){'warn'}else{'good'}
+        $col=switch($state){'bad'{$script:T.Bad}'warn'{$script:T.Warn}default{$script:T.Accent}}
+        $donuts.Add(@{Fraction=$frac;Center=('{0:P0}' -f $frac);Sub='used';Title='C:  Internal SSD';Detail="$(Format-Size $c.FreeBytes) free of $(Format-Size $c.TotalBytes)";Color=$col})
+        $msg=switch($state){'bad'{'Very low: free up space before large installs'}'warn'{'Getting low: review growth and old projects'}default{"Healthy  -  $('{0:P0}' -f $frac) used"}}
+        Set-Kpi $kpiFree (Format-Size $c.FreeBytes) $msg $state
+    }
+    $d=$drives | Where-Object Drive -eq $ext.Letter | Select-Object -First 1
+    if($d){
+        $frac=$d.UsedBytes/[double]$d.TotalBytes
+        $donuts.Add(@{Fraction=$frac;Center=('{0:P0}' -f $frac);Sub='used';Title="$($ext.Letter):  $($ext.Label) (external)";Detail="$(Format-Size $d.FreeBytes) free of $(Format-Size $d.TotalBytes)";Color=$script:T.Series[1]})
+        Set-Kpi $kpiExt 'Connected' "$(Format-Size $d.FreeBytes) free on $($ext.Label)" 'good'
+        $sideDrive.Text="External drive: connected`r`n$(Format-Size $d.FreeBytes) free"
+    } else {
+        $where=''; if($ext.VolumeGuid){ $e2=Find-ExternalDrive; if($e2 -and $e2.Letter -ne $ext.Letter){ $where="Connected as $($e2.Letter): - assign $($ext.Letter): in Disk Management" } }
+        $donuts.Add(@{Fraction=$null;Center='Offline';Sub='not connected';Title="$($ext.Letter):  $($ext.Label) (external)";Detail=$(if($where){$where}else{'Optional - everything else works without it'});Color=$null})
+        Set-Kpi $kpiExt $(if($ext.VolumeGuid){'Offline'}else{'Not set up'}) $(if($where){$where}elseif($ext.VolumeGuid){'Optional - archives stay listed'}else{'Register it in Settings to archive projects'}) $(if($ext.VolumeGuid){''}else{'warn'})
+        $sideDrive.Text="External drive: $(if($ext.VolumeGuid){'offline'}else{'not set up'})`r`nC: works on its own"
+    }
+    Set-ChartData $donutChart $donuts.ToArray()
+    # Used-space history from completed storage checks (oldest -> newest).
+    $series=@{}
+    foreach($r in @($script:reports | Sort-Object Name)){
+        try{ foreach($row in @(Read-SnapshotRows (Join-Path $r.FullName 'Drives.json') 'Drive')){
+            if(-not $series.ContainsKey($row.Drive)){ $series[$row.Drive]=New-Object 'System.Collections.Generic.List[object]' }
+            $series[$row.Drive].Add(@{X=(Get-AuditTime $r);Y=[double]$row.UsedBytes/1GB}) } }catch{}
+    }
+    $lines=@(foreach($k in @('C',$ext.Letter)){ if($series.ContainsKey($k)){ @{Name=$(if($k -eq 'C'){'C: internal'}else{"${k}: external"});Points=$series[$k].ToArray();Color=$(if($k -eq 'C'){$script:T.Series[0]}else{$script:T.Series[1]})} } })
+    Set-ChartData $lineChart @{Series=$lines;Unit='GB used';Empty='Run a storage check to start tracking.'}
+    # Top-level folders.
+    $tf=Get-TopFolders
+    $top=@($tf.Items | Sort-Object Bytes -Descending | Select-Object -First 7)
+    $items=New-Object 'System.Collections.Generic.List[object]'
+    foreach($f in $top){ $items.Add(@{Label=$f.Path;Value=[double]$f.Bytes;Display=(Format-Size $f.Bytes)}) }
+    $note=''; if($tf.Audit){ $note="From the storage check $(Format-Ago $tf.Time). Sizes are file sizes; Windows hard links can make system folders look larger." }
+    Set-ChartData $barsChart @{Items=$items.ToArray();Note=$note;Empty='Run a storage check to see what uses space.'}
+    # Projects KPI.
+    $proj=@($script:projectIndex.Values)
+    $dirty=@($proj | Where-Object { (Get-Prop $_ 'GitChanged') -or (Get-Prop $_ 'GitUntracked') -or (Get-Prop $_ 'GitUnpushed') })
+    $projBytes=[long]0; foreach($p in $proj){ $projBytes+=[long](Get-Prop $p 'TotalBytes') }
+    if($proj.Count){ Set-Kpi $kpiProj "$($proj.Count)" $(if($dirty.Count){"$($dirty.Count) with unsaved Git work  -  $(Format-Size $projBytes)"}else{"All committed  -  $(Format-Size $projBytes)"}) $(if($dirty.Count){'warn'}else{'good'}) }
+    else { Set-Kpi $kpiProj '-' 'Scan projects to see them here' '' }
+    # Last check KPI.
+    $latest=$script:reports | Select-Object -First 1
+    $lastAge=$null
+    if($latest){
+        $t=Get-AuditTime $latest; $lastAge=(Get-Date)-$t
+        $delta=''; $prev=@($script:reports | Select-Object -Skip 1 -First 1)
+        if($prev.Count){ try{
+            $a=@(Read-SnapshotRows (Join-Path $prev[0].FullName 'Drives.json') 'Drive') | Where-Object Drive -eq 'C'; $b=@(Read-SnapshotRows (Join-Path $latest.FullName 'Drives.json') 'Drive') | Where-Object Drive -eq 'C'
+            if($a -and $b){ $diff=([long]$b.UsedBytes-[long]$a.UsedBytes); $delta="C: $(if($diff -ge 0){'+'}else{'-'})$(Format-Size ([Math]::Abs($diff))) since the check before" } }catch{} }
+        Set-Kpi $kpiCheck (Format-Ago $t) $(if($delta){$delta}else{'First storage check'}) $(if($lastAge.TotalDays -gt 7){'warn'}else{''})
+    } else { Set-Kpi $kpiCheck 'Never' 'Click Check storage now' 'warn' }
+    # Needs attention.
+    $attention.SuspendLayout()
+    try{
+        foreach($ctl in @($attention.Controls)){ $ctl.Dispose() }
+        $attention.Controls.Clear()
+        $n=0
+        if($c -and $c.FreeBytes -lt 150GB){ Add-Attention $(if($c.FreeBytes -lt 50GB){'bad'}else{'warn'}) "Only $(Format-Size $c.FreeBytes) free on C:." 'Free up' { $tabs.SelectedTab=$cleanupTab }; $n++ }
+        if(-not $latest){ Add-Attention 'warn' 'No storage check yet. Run one to start tracking changes.' 'Check now' { Run-Audit $true }; $n++ }
+        elseif($lastAge.TotalDays -gt 7){ Add-Attention 'warn' "Last storage check was $(Format-Ago (Get-AuditTime $latest))." 'Check now' { Run-Audit $true }; $n++ }
+        if(-not $ext.VolumeGuid){ Add-Attention 'warn' 'External drive not set up. Register it to archive projects safely.' 'Settings' { $tabs.SelectedTab=$settingsTab }; $n++ }
+        if($dirty.Count){ Add-Attention 'warn' "$($dirty.Count) project(s) have uncommitted or unpushed Git work." 'Projects' { $projectView.SelectedIndex=0; $tabs.SelectedTab=$projectsTab }; $n++ }
+        $inactive=@($proj | Where-Object { (Get-Prop $_ 'Inactive') -and [string](Get-Prop $_ 'Location') -eq 'Active (C:)' })
+        if($inactive.Count){ $ib=[long]0; foreach($p in $inactive){$ib+=[long](Get-Prop $p 'TotalBytes')}; Add-Attention 'info' "$($inactive.Count) project(s) on C: unused for $($settings.InactiveDays)+ days ($(Format-Size $ib)). Consider archiving." 'Projects' { $tabs.SelectedTab=$projectsTab }; $n++ }
+        if($script:cleanupCount){ Add-Attention 'info' "$(Format-Size $script:cleanupBytes) of rebuildable dependency folders found." 'Review' { $tabs.SelectedTab=$cleanupTab }; $n++ }
+        $broken=@(Get-ArchiveRecords | Where-Object { $_.Status -eq 'Failed' -or $_.Status -eq 'Copying' -or $_.PSObject.Properties['LeftoverPath'] })
+        if($broken.Count){ Add-Attention 'bad' "$($broken.Count) archive operation(s) did not complete. Check them." 'Archives' { $projectView.SelectedIndex=1; $tabs.SelectedTab=$projectsTab }; $n++ }
+        if($latest){ try{ $meta=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $latest.FullName 'Complete.json') -Raw); if([int]$meta.ScanErrors -gt 0){ Add-Attention 'info' "$($meta.ScanErrors) folders could not be read in the last check (normal for protected system folders)." 'Details' { $viewPick.SelectedItem='Scan issues'; $tabs.SelectedTab=$reportsTab }; $n++ } }catch{} }
+        if($n -eq 0){ Add-Attention 'good' 'All good. Nothing needs your attention right now.' }
+    } finally { $attention.ResumeLayout() }
 }
 function Refresh-Config {
     $expected=Get-ExpectedPaths
@@ -589,8 +925,22 @@ function Load-ProjectIndex {
     }catch{ $status.Text="Project index unreadable: $($_.Exception.Message)" }
 }
 function Get-Prop($o,[string]$n){ if($null -ne $o -and $o.PSObject.Properties[$n]){$o.$n}else{$null} }
+function Refresh-ProjectSummary {
+    $proj=@($script:projectIndex.Values | Where-Object { $null -ne (Get-Prop $_ 'TotalBytes') })
+    $total=[long]0; $deps=[long]0
+    foreach($p in $proj){ $total+=[long]$p.TotalBytes; $deps+=[long]$p.GeneratedBytes }
+    if($proj.Count){
+        Set-Kpi $kpiProjSize (Format-Size $total) "$($proj.Count) project(s), last scan $(try{Format-Ago ([datetime]$script:projectIndexTime)}catch{'unknown'})" ''
+        Set-Kpi $kpiProjDeps (Format-Size $deps) 'node_modules, .venv, build output: reinstallable' $(if($deps -gt 2GB){'warn'}else{''})
+    } else { Set-Kpi $kpiProjSize '-' 'Click Scan projects' ''; Set-Kpi $kpiProjDeps '-' '' '' }
+    $items=@(foreach($p in @($proj | Sort-Object {[long]$_.TotalBytes} -Descending | Select-Object -First 6)){
+        @{Label=[string]$p.Name;Parts=@([double]$p.SourceBytes,[double]$p.GeneratedBytes,[double]$p.GitBytes);Display=(Format-Size ([long]$p.TotalBytes))}
+    })
+    Set-ChartData $projChart @{Items=$items;Legend=@('Source and files','Dependencies','Git history');Empty='Click Scan projects to measure your projects (read-only).'}
+}
 function Refresh-Projects {
     Load-ProjectIndex
+    Refresh-ProjectSummary
     $settings=Get-PccSettings; $online=Test-ExternalDrive
     $term=$projectFilter.Text.Trim()
     if([string]$projectView.SelectedItem -eq 'Archives'){
@@ -659,7 +1009,7 @@ function Selected-Archive {
 }
 function Open-ProjectCode { $p=(Selected-Project).Path; $exe=(Get-Command code.cmd -ErrorAction Stop).Source; & $exe $p }
 function PM-Command([string]$args2){ '& '+(Quote-PS (Join-Path $engine 'Project-Manager.ps1'))+' '+$args2 }
-function Scan-Projects { Start-Task 'Scan projects (read-only)' (PM-Command '-Action Scan') { $tabs.SelectedTab=$projectsTab } }
+function Scan-Projects { Start-Task 'Scan projects (read-only)' (PM-Command '-Action Scan') $null '' $true }
 function Show-ProjectDetails {
     $p=Selected-Project
     $r=$script:projectIndex[$p.Path.ToLowerInvariant()]
@@ -695,6 +1045,8 @@ function Show-TextDialog([string]$title,[string]$text,[string]$okText='',[string
     $cancel=New-Object Windows.Forms.Button; $cancel.Text=$(if($okText){'Cancel'}else{'Close'}); $cancel.AutoSize=$true; $cancel.MinimumSize=New-Object Drawing.Size(110,34); $cancel.DialogResult='Cancel'; $bar.Controls.Add($cancel); $d.CancelButton=$cancel
     if($ok -and $typed){ $ok.Enabled=$false; $typed.Tag=@{Ok=$ok;Expected=$typeToConfirm}; $typed.Add_TextChanged({param($s,$e) $s.Tag.Ok.Enabled=($s.Text -ceq $s.Tag.Expected)}) }
     $d.Controls.Add($box); $d.Controls.Add($bar)
+    if($ok){$ok.Name='primary'}
+    Apply-Theme $d
     try{
         $res=$d.ShowDialog($form)
         [pscustomobject]@{OK=($res -eq [Windows.Forms.DialogResult]::OK);Checked=$(if($check){$check.Checked}else{$false})}
@@ -733,8 +1085,8 @@ function Start-ArchivePreflight {
             $m=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $f2 'Archive.json') -Raw)
             $projectView.SelectedIndex=1; Refresh-Projects; $tabs.SelectedTab=$projectsTab
             Alert "Archive VERIFIED: $($m.FileCount) files at`r`n$($m.ArchivePath)`r`n`r`nThe project is still on C:. To free the space, select it under Show: Archives and click 'Remove local copy...'."
-        } 'Cancelling leaves the project on C: untouched. A partial .pcc-staging folder may remain on the external drive and is reported in the archive record.'
-    }
+        } 'Cancelling leaves the project on C: untouched. A partial .pcc-staging folder may remain on the external drive and is reported in the archive record.' $true
+    } '' $true
 }
 function Start-RemoveSource {
     $m=Selected-Archive
@@ -766,7 +1118,7 @@ function Start-RemoveSource {
     if(-not $answer.OK){ $status.Text='Removal cancelled. Nothing was changed.'; return }
     Start-Task "Remove local copy: $($m.ProjectName)" (PM-Command ('-Action RemoveSource -ArchiveId '+(Quote-PS $m.Id)+' -ConfirmName '+(Quote-PS $m.ProjectName)+' -ResultFolder __TASK_FOLDER__')) {
         param($f) Alert 'Local copy removed after full verification. The archive remains on the external drive.'
-    } 'Cancelling during verification is safe. Cancelling during deletion leaves a partially deleted C: folder; the verified archive is unaffected.'
+    } 'Cancelling during verification is safe. Cancelling during deletion leaves a partially deleted C: folder; the verified archive is unaffected.' $true
 }
 function Start-ProjectRestore {
     $view=[string]$projectView.SelectedItem
@@ -775,18 +1127,18 @@ function Start-ProjectRestore {
         if($m.Status -ne 'Verified'){throw "This archive is '$($m.Status)' and cannot be restored by the application."}
         $target=Join-Path (Get-PccSettings).RestoreRoot $m.ProjectName
         if(-not (Ask "Restore $($m.ProjectName) to`r`n$target ?`r`n`r`nFiles are copied and verified against the archive manifest (SHA-256). Existing folders are never overwritten. The archive stays on the external drive.")){return}
-        Start-Task "Restore $($m.ProjectName) to C:" (PM-Command ('-Action Restore -ArchiveId '+(Quote-PS $m.Id)+' -ResultFolder __TASK_FOLDER__')) { param($f) $projectView.SelectedIndex=0; Refresh-Projects; Alert 'Restore verified. Recreate dependencies with the project''s own package manager (Restore dependencies).' } 'Cancelling leaves a partial .pcc-staging folder under the restore root; the archive is unaffected.'
+        Start-Task "Restore $($m.ProjectName) to C:" (PM-Command ('-Action Restore -ArchiveId '+(Quote-PS $m.Id)+' -ResultFolder __TASK_FOLDER__')) { param($f) $projectView.SelectedIndex=0; Refresh-Projects; Alert 'Restore verified. Recreate dependencies with the project''s own package manager (Restore dependencies).' } 'Cancelling leaves a partial .pcc-staging folder under the restore root; the archive is unaffected.' $true
     } else {
         $p=Selected-Project
         if($p.Location -eq 'Active (C:)'){throw 'This project is already on C:. Select an external project, or switch Show to Archives.'}
         $target=Join-Path (Get-PccSettings).RestoreRoot $p.Name
         if(-not (Ask "Copy $($p.Path) to`r`n$target ?`r`n`r`nThe copy is verified with SHA-256. The external folder is kept unchanged. Existing folders are never overwritten.")){return}
-        Start-Task "Copy $($p.Name) to C:" (PM-Command ('-Action Restore -Path '+(Quote-PS $p.Path)+' -ResultFolder __TASK_FOLDER__')) { param($f) Refresh-Projects; Alert 'Copy verified. The external folder was kept.' } 'Cancelling leaves a partial .pcc-staging folder under the restore root; the source is unaffected.'
+        Start-Task "Copy $($p.Name) to C:" (PM-Command ('-Action Restore -Path '+(Quote-PS $p.Path)+' -ResultFolder __TASK_FOLDER__')) { param($f) Refresh-Projects; Alert 'Copy verified. The external folder was kept.' } 'Cancelling leaves a partial .pcc-staging folder under the restore root; the source is unaffected.' $true
     }
 }
 function Start-ArchiveVerify {
     $m=Selected-Archive
-    Start-Task "Verify archive $($m.ProjectName) (read-only)" (PM-Command ('-Action Verify -ArchiveId '+(Quote-PS $m.Id)))
+    Start-Task "Verify archive $($m.ProjectName) (read-only)" (PM-Command ('-Action Verify -ArchiveId '+(Quote-PS $m.Id))) $null '' $true
 }
 function New-ProjectFolder {
     $d=New-Object Windows.Forms.Form; $d.Text='New local project folder'; $d.Size=New-Object Drawing.Size(460,160); $d.StartPosition='CenterParent'
@@ -819,23 +1171,16 @@ function Refresh-DevTools {
 }
 function Refresh-All {
     Require-Drive
+    $form.Cursor=[Windows.Forms.Cursors]::WaitCursor
+    try{
+        Refresh-Reports; Refresh-Cleanup; Refresh-Config; Refresh-Apps; Refresh-Projects; Refresh-DevTools
+        Refresh-ExternalInfo
+        Refresh-Home
+    } finally { $form.Cursor=[Windows.Forms.Cursors]::Default }
+}
+function Refresh-ExternalInfo {
     $ext=(Get-PccSettings).ExternalDrive
-    $offline="D: $($ext.Label) | Offline or not recognized"
-    if(-not $ext.VolumeGuid){$offline+="`r`nNot registered: Overview > Register external drive"}
-    elseif(-not (Test-ExternalDrive)){ $elsewhere=Find-ExternalDrive; if($elsewhere -and $elsewhere.Letter -ne 'D'){$offline="D: $($ext.Label) | connected as $($elsewhere.Letter): instead of D:`r`nAssign D: in Disk Management to use it"} }
-    $driveLabels['D'].Text=$offline; $driveBars['D'].Value=0
-    foreach($d in @(Get-DriveSnapshot)){
-        $used=[math]::Round($d.UsedBytes/1GB,2);$free=[math]::Round($d.FreeBytes/1GB,2)
-        $percent=if($d.TotalBytes -gt 0){[int][math]::Round(100*$d.UsedBytes/$d.TotalBytes)}else{0}
-        $driveLabels[$d.Drive].Text="$($d.Drive):   $($d.Label)`r`n$free GiB free  |  $used GiB used"
-        $driveBars[$d.Drive].Value=[Math]::Max(0,[Math]::Min(100,$percent))
-    }
-    Refresh-Reports; Refresh-Cleanup; Refresh-Config; Refresh-Apps; Refresh-Projects; Refresh-DevTools
-    if($script:reports.Count -gt 0){
-        $latest=$script:reports[0]
-        $meta=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $latest.FullName 'Complete.json') -Raw)
-        $summary.Text="Latest completed audit: $(Get-AuditDate $latest)`r`n$($meta.Files) files scanned  |  $($meta.ScanErrors) scan issues  |  $($script:reports.Count) completed snapshots"
-    }else{$summary.Text='No completed audits. Click Run storage audit to create a baseline.'}
+    $extInfo.Text=if($ext.VolumeGuid){"Registered: $($ext.Letter):  '$($ext.Label)'  (volume {$($ext.VolumeGuid)}, serial $($ext.SerialNumber)).  Status: $(if(Test-ExternalDrive){'connected'}else{'offline'})."}else{'No drive registered yet. Connect your external drive and click Register connected drive.'}
 }
 function Get-PackageId {
     $id=$package.Text.Trim()
@@ -884,13 +1229,15 @@ function Filter-Help {
 function Add-HelpText([string]$text,[float]$size=10,[Drawing.FontStyle]$style='Regular',[string]$family='Segoe UI',$back=$null){
     $helpView.SelectionStart=$helpView.TextLength; $helpView.SelectionLength=0
     $helpView.SelectionFont=New-Object Drawing.Font($family,$size,$style)
-    $helpView.SelectionBackColor=if($back){$back}else{[Drawing.Color]::White}
+    $helpView.SelectionBackColor=if($back){$back}else{$script:T.Surface}
+    $helpView.SelectionColor=$script:T.Ink
     $helpView.AppendText($text)
 }
 function Show-HelpSection($s){
     $script:helpCurrent=$s
     $helpView.SuspendLayout(); $helpView.Clear()
-    $codeBack=[Drawing.Color]::FromArgb(236,240,245)
+    $helpView.BackColor=$script:T.Surface
+    $codeBack=$script:T.Surface2
     if($s.Level -eq 3 -and $s.Parent){ Add-HelpText ($s.Parent+"`n") 9 'Regular' }
     Add-HelpText ($s.Title+"`n`n") 16 'Bold'
     $inCode=$false
@@ -974,6 +1321,10 @@ $timer.Add_Tick({
             $message=(Read-TaskLog $t.Output);$errors=(Read-TaskErrors $t.Error)
             if($errors){$message+="`r`n`r`n--- STDERR (review) ---`r`n$errors"}
             if($message -and $activity.Text -ne $message){$activity.Text=$message;$activity.SelectionStart=$activity.TextLength;$activity.ScrollToCaret()}
+            # Live progress in the status bar: the latest line of output.
+            $last=@(($message -split "`r?`n") | Where-Object { $_ -match '\S' } | Select-Object -Last 1)
+            $tail=if($last.Count){ ' -  '+(($last[0] -replace '^\d\d:\d\d:\d\d\s+','').Trim()) }else{''}
+            if(-not $t.Process.HasExited){ $status.Text="Running: $($t.Label)$tail" }
         }
         if($t.Process.HasExited){
             $code=$null; $outcome=$null
@@ -994,9 +1345,16 @@ $timer.Add_Tick({
                 }
             }
             $activity.AppendText("`r`n`r`n$result`r`nRecords: $($t.Folder)")
-            $t.Process.Dispose(); $script:task=$null; Set-Busy $false; $status.Text=$result
-            try{Refresh-All}catch{$status.Text="Operation ended; refresh failed: $($_.Exception.Message)"}
-            if($null -ne $outcome -and $outcome.Outcome -eq 'Succeeded' -and $t.OnSuccess){
+            $t.Process.Dispose(); $script:task=$null; Set-Busy $false
+            try{Refresh-All}catch{Set-Status "Operation ended; refresh failed: $($_.Exception.Message)" 'warn'}
+            $kind=if($null -eq $outcome){''}else{$outcome.Outcome}
+            $short=switch($kind){'Succeeded'{"Done: $($t.Label)"}'Failed'{"Failed: $($t.Label)"}'Cancelled'{"Cancelled: $($t.Label)"}'Unverified'{"Could not verify: $($t.Label)"}default{$result}}
+            Set-Status $short $(switch($kind){'Succeeded'{'good'}'Failed'{'bad'}'Unverified'{'warn'}'Cancelled'{'warn'}default{''}})
+            # Problems must never go unnoticed while the user is on another page.
+            if($kind -in @('Failed','Unverified') -and $tabs.SelectedTab -ne $activityTab){
+                if(Ask "$short`r`n`r`n$result`r`n`r`nShow the details now?"){ $tabs.SelectedTab=$activityTab }
+            }
+            if($kind -eq 'Succeeded' -and $t.OnSuccess){
                 try{ & $t.OnSuccess $t.Folder }catch{ Alert $_.Exception.Message }
             }
         }
@@ -1004,12 +1362,18 @@ $timer.Add_Tick({
 })
 $form.Add_FormClosing({param($sender,$eventArgs) if($null -ne $script:task){$eventArgs.Cancel=$true;Alert 'An operation is still running. Wait until it finishes, or use Activity > Cancel operation.'}})
 $form.Add_KeyDown({param($sender,$e) if($e.KeyCode -eq 'F1'){ $e.Handled=$true; try{ Show-ContextHelp }catch{ $status.Text=$_.Exception.Message } } })
-try { Refresh-All } catch { $status.Text="Initial refresh failed: $($_.Exception.Message)"; Alert $status.Text }
-try { Load-Help } catch { $status.Text="Help unavailable: $($_.Exception.Message)" }
+Build-Nav @('Home','Storage & reports','Audit history','Projects','Cleanup','Software','Development','Dev tools','System','Help','Activity','Settings')
+Apply-AppTheme
+$tabs.SelectedTab=$homeTab; Update-Nav
+try { Refresh-All } catch { Set-Status "Initial refresh failed: $($_.Exception.Message)" 'bad'; Alert $status.Text }
+try { Load-Help } catch { Set-Status "Help unavailable: $($_.Exception.Message)" 'warn' }
+if($status.Text -eq 'Ready'){ Set-Status "Ready. Everything here is read-only until you confirm an action." }
 $timer.Start()
 # Automated UI smoke test (Tests\Smoke-Dashboard.ps1): exercises read-only
 # views after the form is shown, writes a result file and closes.
+$script:startTheme=$script:ThemeName
 if($env:PCC_SMOKE_RESULT){
+    $form.WindowState='Normal'; $form.Size=New-Object Drawing.Size(1440,920)
     $form.Add_Shown({
         $lines=New-Object 'System.Collections.Generic.List[string]'
         foreach($t in $tabs.TabPages){
@@ -1017,9 +1381,32 @@ if($env:PCC_SMOKE_RESULT){
         }
         foreach($v in @('Projects','Archives')){ try{ $projectView.SelectedItem=$v; Refresh-Projects; $lines.Add("VIEW OK $v rows=$($projectsGrid.Rows.Count)") }catch{ $lines.Add("VIEW FAIL $v $($_.Exception.Message)") } }
         foreach($v in @($viewPick.Items)){ try{ $viewPick.SelectedItem=$v; $lines.Add("REPORT OK $v rows=$($reportGrid.Rows.Count)") }catch{ $lines.Add("REPORT FAIL $v $($_.Exception.Message)") } }
+        $viewPick.SelectedIndex=0
         foreach($k in @('Drives','Apps','Folders')){ try{ if($script:reports.Count -ge 2){Compare-Audits $k; $lines.Add("COMPARE OK $k rows=$($historyGrid.Rows.Count)")} }catch{ $lines.Add("COMPARE FAIL $k $($_.Exception.Message)") } }
-        try{ $helpSearch.Text='pnpm store'; $lines.Add("SEARCH OK matches=$($script:helpShown.Count) cmds=$($helpCmds.Items.Count)") }catch{ $lines.Add("SEARCH FAIL $($_.Exception.Message)") }
-        $lines.Add("STATUS $($status.Text)"); $lines.Add("DRIVE-D $($driveLabels['D'].Text -replace '\r?\n',' / ')")
+        try{ $helpSearch.Text='pnpm store'; $lines.Add("SEARCH OK matches=$($script:helpShown.Count) cmds=$($helpCmds.Items.Count)"); $helpSearch.Text='' }catch{ $lines.Add("SEARCH FAIL $($_.Exception.Message)") }
+        foreach($k in @($kpiFree,$kpiExt,$kpiProj,$kpiCheck,$kpiClean,$kpiProjSize,$kpiProjDeps)){ $lines.Add("KPI $($k.Tag.Caption.Text) = $($k.Tag.Value.Text) | $($k.Tag.Sub.Text)") }
+        foreach($row in $attention.Controls){ $lines.Add("ATTENTION $(@($row.Controls | Where-Object { $_ -is [Windows.Forms.Label] })[-1].Text)") }
+        foreach($ch in @(@{N='donut';C=$donutChart},@{N='line';C=$lineChart},@{N='bars';C=$barsChart},@{N='projects';C=$projChart},@{N='cleanup';C=$cleanChart})){
+            $dt=$ch.C.Tag.Data; $cnt=if($null -eq $dt){'null'}elseif($dt -is [hashtable] -and $dt.ContainsKey('Items')){@($dt.Items).Count}elseif($dt -is [hashtable] -and $dt.ContainsKey('Series')){@($dt.Series).Count}else{@($dt).Count}
+            $lines.Add("CHART $($ch.N) items=$cnt")
+        }
+        # Screenshots of every page in both themes (Tests\Smoke-Dashboard.ps1 -Screenshots).
+        if($env:PCC_SMOKE_SHOTS){
+            foreach($theme in @('Light','Dark')){
+                try{ Switch-Theme $theme }catch{ $lines.Add("THEME FAIL $theme $($_.Exception.Message)") }
+                $projectView.SelectedIndex=0
+                foreach($t in $tabs.TabPages){
+                    try{
+                        $tabs.SelectedTab=$t; [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 150; [Windows.Forms.Application]::DoEvents()
+                        $bmp=New-Object Drawing.Bitmap $form.Width,$form.Height; $form.DrawToBitmap($bmp,(New-Object Drawing.Rectangle(0,0,$form.Width,$form.Height)))
+                        $safe=($t.Text -replace '[^A-Za-z]',''); $bmp.Save((Join-Path $env:PCC_SMOKE_SHOTS "$theme-$safe.png"),[Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+                    }catch{ $lines.Add("SHOT FAIL $($t.Text) $($_.Exception.Message)") }
+                }
+            }
+            try{ Switch-Theme $script:startTheme }catch{}
+        }
+        try{ $tabs.SelectedTab=$helpTab; Show-Help 'Projects'; $lines.Add("HELPTEXT $($script:helpCurrent.Title) chars=$($helpView.TextLength) commands=$($helpCmds.Items.Count)") }catch{ $lines.Add("HELPTEXT FAIL $($_.Exception.Message)") }
+        $lines.Add("STATUS $($status.Text)")
         [IO.File]::WriteAllLines($env:PCC_SMOKE_RESULT,$lines)
         $timer.Stop(); $form.Close()
     })

@@ -2,11 +2,11 @@
 
 Personal Windows 11 storage, software and project management. It has a native Windows Forms dashboard over PowerShell 5.1 engines. There is no service, no web server, no Node/Python dependency and no database.
 
-**Version:** 1.3.0. **User guide:** [Docs/Handbook.md](Docs/Handbook.md), also in the app's **Help** tab (F1).
+**Version:** 1.4.0. **User guide:** [Docs/Handbook.md](Docs/Handbook.md), also in the app's **Help** tab (F1).
 
 ## Run
 
-Double-click `Launch Dashboard.cmd`, or use Overview → **Create desktop shortcut**. It runs `powershell.exe -STA` (Windows PowerShell 5.1, built into Windows). The external drive D: is optional.
+Double-click `Launch Dashboard.cmd`, or use Settings → **Create desktop shortcut**. It runs `powershell.exe -STA` (Windows PowerShell 5.1, built into Windows). The external drive D: is optional.
 
 ## Layout
 

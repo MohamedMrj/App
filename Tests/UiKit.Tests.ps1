@@ -1,0 +1,57 @@
+# UI toolkit tests: charts must draw without errors for full, empty and
+# partial data in both themes (StrictMode is active via Common.ps1).
+$engine = Join-Path (Split-Path -Parent $PSScriptRoot) 'Engine'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+
+Describe 'UI toolkit' {
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"; . "$engine\UiKit.ps1"
+    function Invoke-Draw([scriptblock]$draw) {
+        $bmp = New-Object Drawing.Bitmap 600, 300; $g = [Drawing.Graphics]::FromImage($bmp)
+        try { $g.SmoothingMode = 'AntiAlias'; & $draw $g } finally { $g.Dispose(); $bmp.Dispose() }
+    }
+    It 'Opt reads present and missing keys/properties without throwing' {
+        Opt @{ A = 1 } 'A' | Should Be 1
+        Opt @{ A = 1 } 'B' | Should BeNullOrEmpty
+        Opt ([pscustomobject]@{ A = 2 }) 'A' | Should Be 2
+        Opt ([pscustomobject]@{ A = 2 }) 'B' | Should BeNullOrEmpty
+        Opt $null 'A' | Should BeNullOrEmpty
+    }
+    foreach ($theme in @('Light','Dark')) {
+        It "draws every chart type in the $theme theme" {
+            Set-UiTheme $theme
+            $t0 = Get-Date
+            { Invoke-Draw { param($g) Draw-Donut $g 10 10 200 @{ Fraction = 0.42; Center = '42%'; Sub = 'used'; Color = $null } } } | Should Not Throw
+            { Invoke-Draw { param($g) Draw-Donut $g 10 10 200 @{ Fraction = $null; Center = 'Offline'; Sub = 'x' } } } | Should Not Throw
+            { Invoke-Draw { param($g) Draw-HBars $g 600 300 @{ Items = @(@{ Label = 'C:\Windows'; Value = 3e10; Display = '30 GB' }, @{ Label = 'C:\Users'; Value = 1e9; Display = '1 GB' }) } } } | Should Not Throw
+            { Invoke-Draw { param($g) Draw-HBars $g 600 300 @{ Items = @() } } } | Should Not Throw
+            { Invoke-Draw { param($g) Draw-StackedBars $g 600 300 @{ Items = @(@{ Label = 'p'; Parts = @(1.0, 2.0, 0.0); Display = '3' }); Legend = @('a','b','c') } } } | Should Not Throw
+            { Invoke-Draw { param($g) Draw-StackedBars $g 600 300 @{ Items = @() } } } | Should Not Throw
+            $pts = @(@{ X = $t0.AddHours(-2); Y = 50.0 }, @{ X = $t0; Y = 60.0 }, @{ X = $t0.AddHours(-1); Y = 55.0 })
+            { Invoke-Draw { param($g) Draw-LineChart $g 600 300 @{ Series = @(@{ Name = 'C:'; Points = $pts }); Unit = 'GB' } } } | Should Not Throw
+            { Invoke-Draw { param($g) Draw-LineChart $g 600 300 @{ Series = @() } } } | Should Not Throw
+            { Invoke-Draw { param($g) Draw-LineChart $g 600 300 @{ Series = @(@{ Name = 'one'; Points = @(@{ X = $t0; Y = 1.0 }) }) } } } | Should Not Throw
+        }
+    }
+    It 'applies both themes to a form with every control role' {
+        $f = New-Object Windows.Forms.Form
+        $card = New-Card 'Title' 'Sub'; $f.Controls.Add($card)
+        $kpi = New-Kpi 'Caption' 0xE80F; $f.Controls.Add($kpi)
+        $b = New-Object Windows.Forms.Button; $b.Name = 'primary'; $card.Tag.Body.Controls.Add($b)
+        $grid = New-Object Windows.Forms.DataGridView; $f.Controls.Add($grid)
+        foreach ($theme in @('Dark','Light')) {
+            Set-UiTheme $theme
+            { Apply-Theme $f } | Should Not Throw
+            $b.BackColor | Should Be $script:T.Accent
+            $card.BackColor | Should Be $script:T.Surface
+            $f.BackColor | Should Be $script:T.Bg
+        }
+        $f.Dispose()
+    }
+    It 'sets KPI state colours' {
+        $k = New-Kpi 'x'
+        Set-Kpi $k '10 GB' 'low' 'bad'
+        $k.Tag.Value.Text | Should Be '10 GB'
+        $k.Tag.Sub.ForeColor | Should Be $script:T.Bad
+    }
+}

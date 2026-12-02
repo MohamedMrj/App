@@ -1,6 +1,6 @@
 ﻿# Shared functions, Windows PowerShell 5.1. No changes outside report folders.
 Set-StrictMode -Version 2
-$script:PccVersion = '1.3.0'
+$script:PccVersion = '1.4.0'
 function Get-ManagementRoot { Join-Path $env:LOCALAPPDATA 'SystemManagement' }
 
 # --- Settings -------------------------------------------------------------
@@ -15,6 +15,7 @@ function Get-PccDefaultSettings {
         ArchiveRoot = 'D:\Development\ArchivedProjects'
         RestoreRoot = 'C:\Development\ActiveProjects'
         InactiveDays = 90
+        Theme = 'Light'
     }
 }
 function Get-PccSettingsPath { Join-Path (Get-ManagementRoot) 'Configuration\Settings.json' }

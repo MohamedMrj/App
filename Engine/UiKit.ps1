@@ -1,0 +1,351 @@
+# UI toolkit for the dashboard (Windows PowerShell 5.1, Windows Forms + GDI+).
+# Theme palettes, themed controls, cards, KPI tiles and lightweight charts
+# drawn with anti-aliased GDI+. No external chart library or framework.
+# Keep this file ASCII-only (PS 5.1 reads BOM-less scripts as ANSI).
+
+function RGB([int]$r,[int]$g,[int]$b) { [Drawing.Color]::FromArgb($r,$g,$b) }
+$script:Themes = @{
+    Light = @{
+        Bg=(RGB 243 245 249); Surface=(RGB 255 255 255); Surface2=(RGB 247 249 252); Border=(RGB 226 231 239)
+        Ink=(RGB 27 36 48); Muted=(RGB 102 112 133); Accent=(RGB 47 111 237); AccentInk=(RGB 255 255 255); AccentSoft=(RGB 232 240 254)
+        Good=(RGB 18 161 80); Warn=(RGB 217 145 0); Bad=(RGB 214 69 69); Track=(RGB 230 234 241)
+        Sidebar=(RGB 17 24 39); SidebarInk=(RGB 203 213 225); SidebarActive=(RGB 37 49 72); SidebarAccent=(RGB 96 165 250)
+        Series=@((RGB 47 111 237),(RGB 139 92 246),(RGB 20 184 166),(RGB 245 158 11),(RGB 236 72 153),(RGB 100 116 139))
+    }
+    Dark = @{
+        Bg=(RGB 15 17 21); Surface=(RGB 24 27 34); Surface2=(RGB 30 34 43); Border=(RGB 44 49 60)
+        Ink=(RGB 230 232 238); Muted=(RGB 154 163 178); Accent=(RGB 76 141 255); AccentInk=(RGB 255 255 255); AccentSoft=(RGB 33 47 77)
+        Good=(RGB 52 199 120); Warn=(RGB 240 180 41); Bad=(RGB 240 98 98); Track=(RGB 44 49 60)
+        Sidebar=(RGB 10 12 16); SidebarInk=(RGB 170 180 196); SidebarActive=(RGB 30 38 56); SidebarAccent=(RGB 96 165 250)
+        Series=@((RGB 76 141 255),(RGB 167 139 250),(RGB 45 212 191),(RGB 251 191 36),(RGB 244 114 182),(RGB 148 163 184))
+    }
+}
+$script:T = $script:Themes.Light
+$script:ThemeName = 'Light'
+function Set-UiTheme([string]$Name) { if (-not $script:Themes.ContainsKey($Name)) { $Name = 'Light' }; $script:ThemeName = $Name; $script:T = $script:Themes[$Name] }
+
+$script:IconFont = $null
+function Get-IconFontName {
+    if ($null -eq $script:IconFont) {
+        $fams = @([Drawing.FontFamily]::Families | ForEach-Object { $_.Name })
+        $script:IconFont = if ($fams -contains 'Segoe Fluent Icons') { 'Segoe Fluent Icons' } elseif ($fams -contains 'Segoe MDL2 Assets') { 'Segoe MDL2 Assets' } else { '' }
+    }
+    $script:IconFont
+}
+# Render one icon glyph (code point) to a bitmap for buttons.
+function New-GlyphBitmap([int]$Code,[Drawing.Color]$Color,[int]$Size=18) {
+    $bmp = New-Object Drawing.Bitmap ($Size + 4), ($Size + 4)
+    $fontName = Get-IconFontName
+    if (-not $fontName) { return $bmp }
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    try {
+        $g.TextRenderingHint = 'AntiAliasGridFit'
+        $f = New-Object Drawing.Font($fontName, ($Size * 0.75), [Drawing.FontStyle]::Regular, [Drawing.GraphicsUnit]::Point)
+        $br = New-Object Drawing.SolidBrush $Color
+        $sf = New-Object Drawing.StringFormat; $sf.Alignment = 'Center'; $sf.LineAlignment = 'Center'
+        $g.DrawString([string][char]$Code, $f, $br, (New-Object Drawing.RectangleF(0, 0, ($Size + 4), ($Size + 4))), $sf)
+        $f.Dispose(); $br.Dispose()
+    } finally { $g.Dispose() }
+    $bmp
+}
+
+# Optional field of a hashtable or object. Under StrictMode, reading a missing
+# hashtable key or property as $x.Name throws, so chart data uses this.
+function Opt($Obj,[string]$Key) {
+    if ($null -eq $Obj) { return $null }
+    if ($Obj -is [Collections.IDictionary]) { if ($Obj.Contains($Key)) { return $Obj[$Key] } else { return $null } }
+    if ($Obj.PSObject.Properties[$Key]) { return $Obj.$Key }
+    $null
+}
+function Enable-DoubleBuffer($Control) {
+    $prop = [Windows.Forms.Control].GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance')
+    $prop.SetValue($Control, $true, $null)
+}
+
+function New-RoundedPath([Drawing.RectangleF]$R,[float]$Radius) {
+    $p = New-Object Drawing.Drawing2D.GraphicsPath
+    $d = [Math]::Min($Radius * 2, [Math]::Min($R.Width, $R.Height))
+    if ($d -le 0) { $p.AddRectangle($R); return $p }
+    $p.AddArc($R.X, $R.Y, $d, $d, 180, 90)
+    $p.AddArc($R.Right - $d, $R.Y, $d, $d, 270, 90)
+    $p.AddArc($R.Right - $d, $R.Bottom - $d, $d, $d, 0, 90)
+    $p.AddArc($R.X, $R.Bottom - $d, $d, $d, 90, 90)
+    $p.CloseFigure(); $p
+}
+
+# A card: rounded surface with an optional title and a content panel.
+# Returns the outer panel; .Tag.Body is where content goes.
+function New-Card([string]$Title='',[string]$Subtitle='') {
+    $card = New-Object Windows.Forms.Panel
+    $card.Name = 'card'; $card.Padding = New-Object Windows.Forms.Padding(16,12,16,12); $card.Margin = New-Object Windows.Forms.Padding(8)
+    $card.Dock = 'Fill'
+    Enable-DoubleBuffer $card
+    $body = New-Object Windows.Forms.Panel; $body.Dock = 'Fill'; $body.Name = 'cardbody'
+    $card.Controls.Add($body)
+    if ($Subtitle) { $s = New-Object Windows.Forms.Label; $s.Text = $Subtitle; $s.Dock = 'Top'; $s.Height = 22; $s.Name = 'muted'; $s.Font = New-Object Drawing.Font('Segoe UI', 9); $card.Controls.Add($s) }
+    if ($Title) { $t = New-Object Windows.Forms.Label; $t.Text = $Title; $t.Dock = 'Top'; $t.Height = 28; $t.Name = 'cardtitle'; $t.Font = New-Object Drawing.Font('Segoe UI Semibold', 12); $card.Controls.Add($t) }
+    $card.Tag = @{ Body = $body }
+    $card.Add_Resize({ param($s,$e) Update-CardRegion $s })
+    $card.Add_Paint({ param($s,$e)
+        try {
+            $e.Graphics.SmoothingMode = 'AntiAlias'
+            $r = New-Object Drawing.RectangleF(0.5, 0.5, ($s.Width - 1.5), ($s.Height - 1.5))
+            $path = New-RoundedPath $r 10
+            $pen = New-Object Drawing.Pen $script:T.Border
+            $e.Graphics.DrawPath($pen, $path); $pen.Dispose(); $path.Dispose()
+        } catch { }
+    })
+    $card
+}
+function Update-CardRegion($Card) {
+    if ($Card.Width -lt 4 -or $Card.Height -lt 4) { return }
+    $path = New-RoundedPath (New-Object Drawing.RectangleF(0, 0, $Card.Width, $Card.Height)) 10
+    $old = $Card.Region; $Card.Region = New-Object Drawing.Region $path; if ($old) { $old.Dispose() }
+    $path.Dispose(); $Card.Invalidate()
+}
+
+# KPI tile: small caption, large value, coloured sub-line, optional icon.
+function New-Kpi([string]$Caption,[int]$Icon=0) {
+    $card = New-Card
+    $card.Padding = New-Object Windows.Forms.Padding(18,14,18,12)
+    $body = $card.Tag.Body
+    $sub = New-Object Windows.Forms.Label; $sub.Dock = 'Top'; $sub.Height = 22; $sub.Name = 'muted'; $sub.Font = New-Object Drawing.Font('Segoe UI', 9); $sub.AutoEllipsis = $true
+    $val = New-Object Windows.Forms.Label; $val.Dock = 'Top'; $val.Height = 46; $val.Name = 'kpivalue'; $val.Font = New-Object Drawing.Font('Segoe UI Semibold', 22); $val.Text = '-'; $val.AutoEllipsis = $true
+    $cap = New-Object Windows.Forms.Label; $cap.Dock = 'Top'; $cap.Height = 22; $cap.Name = 'muted'; $cap.Font = New-Object Drawing.Font('Segoe UI Semibold', 9.5); $cap.Text = $Caption.ToUpperInvariant()
+    $body.Controls.Add($sub); $body.Controls.Add($val); $body.Controls.Add($cap)
+    if ($Icon) {
+        $pic = New-Object Windows.Forms.PictureBox; $pic.Size = New-Object Drawing.Size(30,30); $pic.Anchor = 'Top,Right'; $pic.Name = 'kpiicon'; $pic.Tag = $Icon
+        $pic.Location = New-Object Drawing.Point(($body.Width - 32), 0)
+        $body.Controls.Add($pic); $pic.BringToFront()
+    }
+    $card.Tag.Value = $val; $card.Tag.Sub = $sub; $card.Tag.Caption = $cap
+    $card
+}
+# Status colour for KPI sub-lines: 'good' | 'warn' | 'bad' | '' (muted).
+function Set-Kpi($Kpi,[string]$Value,[string]$Sub,[string]$State='') {
+    $Kpi.Tag.Value.Text = $Value; $Kpi.Tag.Sub.Text = $Sub
+    $Kpi.Tag.Sub.Tag = $State
+    $Kpi.Tag.Sub.ForeColor = switch ($State) { 'good' { $script:T.Good } 'warn' { $script:T.Warn } 'bad' { $script:T.Bad } default { $script:T.Muted } }
+}
+
+# A chart: a double-buffered panel that calls $Draw (g, width, height, data).
+function New-Chart([scriptblock]$Draw) {
+    $p = New-Object Windows.Forms.Panel; $p.Dock = 'Fill'; $p.Name = 'chart'
+    Enable-DoubleBuffer $p
+    $p.Tag = @{ Draw = $Draw; Data = $null }
+    $p.Add_Paint({ param($s,$e)
+        try {
+            $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'; $g.TextRenderingHint = 'ClearTypeGridFit'
+            & $s.Tag.Draw $g $s.ClientSize.Width $s.ClientSize.Height $s.Tag.Data
+        } catch {
+            try { $e.Graphics.DrawString("Chart unavailable: $($_.Exception.Message)", (New-Object Drawing.Font('Segoe UI', 9)), (New-Object Drawing.SolidBrush $script:T.Muted), 4, 4) } catch { }
+        }
+    })
+    $p.Add_Resize({ param($s,$e) $s.Invalidate() })
+    $p
+}
+function Set-ChartData($Chart,$Data) { $Chart.Tag.Data = $Data; $Chart.Invalidate() }
+
+function Draw-Text($g,[string]$Text,[float]$Size,[Drawing.Color]$Color,[float]$X,[float]$Y,[string]$Align='Near',[bool]$Bold=$false,[float]$Width=0) {
+    $f = New-Object Drawing.Font($(if ($Bold) { 'Segoe UI Semibold' } else { 'Segoe UI' }), $Size)
+    $b = New-Object Drawing.SolidBrush $Color
+    $sf = New-Object Drawing.StringFormat; $sf.Alignment = $Align; $sf.Trimming = 'EllipsisCharacter'; $sf.FormatFlags = 'NoWrap'
+    if ($Width -gt 0) {
+        $rx = switch ($Align) { 'Center' { $X - $Width / 2 } 'Far' { $X - $Width } default { $X } }
+        $g.DrawString($Text, $f, $b, (New-Object Drawing.RectangleF($rx, $Y, $Width, ($Size * 2))), $sf)
+    } else { $g.DrawString($Text, $f, $b, $X, $Y, $sf) }
+    $f.Dispose(); $b.Dispose(); $sf.Dispose()
+}
+
+# Donut: Data = @{ Fraction (0..1 or $null = offline); Center; Sub; Title; Color }
+function Draw-Donut($g,[float]$X,[float]$Y,[float]$D,$Data) {
+    $thick = [Math]::Max(10, $D * 0.13)
+    $r = New-Object Drawing.RectangleF(($X + $thick / 2), ($Y + $thick / 2), ($D - $thick), ($D - $thick))
+    $track = New-Object Drawing.Pen($script:T.Track, $thick)
+    $g.DrawArc($track, $r, 0, 360); $track.Dispose()
+    if ($null -ne $Data.Fraction) {
+        $col = if (Opt $Data Color) { Opt $Data Color } else { $script:T.Accent }
+        $pen = New-Object Drawing.Pen($col, $thick); $pen.StartCap = 'Round'; $pen.EndCap = 'Round'
+        $sweep = [float]([Math]::Max(0.5, [Math]::Min(359.9, 360 * $Data.Fraction)))
+        $g.DrawArc($pen, $r, -90, $sweep); $pen.Dispose()
+    }
+    $cx = $X + $D / 2
+    Draw-Text $g $Data.Center ([Math]::Max(11, $D * 0.12)) $script:T.Ink $cx ($Y + $D / 2 - $D * 0.14) 'Center' $true ($D - 2 * $thick)
+    Draw-Text $g $Data.Sub 9 $script:T.Muted $cx ($Y + $D / 2 + $D * 0.04) 'Center' $false ($D - 2 * $thick)
+}
+
+# Horizontal bars: Data = @{ Items = @(@{Label; Value; Display; Color?}); Note }
+function Draw-HBars($g,[float]$W,[float]$H,$Data) {
+    $items = @($Data.Items)
+    if (-not $items.Count) { Draw-Text $g $(if (Opt $Data Empty) { Opt $Data Empty } else { 'No data yet.' }) 10 $script:T.Muted 4 8; return }
+    $labelW = [Math]::Min(220, $W * 0.34); $valueW = 86
+    $note = 0; if (Opt $Data Note) { $note = 22 }
+    $rowH = [Math]::Min(34, ($H - $note) / $items.Count)
+    $max = 0.0; foreach ($i in $items) { if ([double]$i.Value -gt $max) { $max = [double]$i.Value } }
+    if ($max -le 0) { $max = 1 }
+    $barX = $labelW + 8; $barW = [Math]::Max(20, $W - $barX - $valueW - 6)
+    $n = 0
+    foreach ($i in $items) {
+        $y = $n * $rowH
+        $col = if (Opt $i Color) { Opt $i Color } else { $script:T.Series[$n % $script:T.Series.Count] }
+        Draw-Text $g $i.Label 9.5 $script:T.Ink 0 ($y + $rowH / 2 - 9) 'Near' $false $labelW
+        $bh = [Math]::Max(6, [Math]::Min(14, $rowH * 0.45))
+        $track = New-Object Drawing.RectangleF($barX, ($y + ($rowH - $bh) / 2), $barW, $bh)
+        $tp = New-RoundedPath $track ($bh / 2); $tb = New-Object Drawing.SolidBrush $script:T.Track; $g.FillPath($tb, $tp); $tb.Dispose(); $tp.Dispose()
+        $len = [float]([Math]::Max($bh, $barW * ([double]$i.Value / $max)))
+        $bar = New-Object Drawing.RectangleF($barX, ($y + ($rowH - $bh) / 2), $len, $bh)
+        $bp = New-RoundedPath $bar ($bh / 2); $bb = New-Object Drawing.SolidBrush $col; $g.FillPath($bb, $bp); $bb.Dispose(); $bp.Dispose()
+        Draw-Text $g $i.Display 9.5 $script:T.Muted ($W - 2) ($y + $rowH / 2 - 9) 'Far' $true $valueW
+        $n++
+    }
+    if (Opt $Data Note) { Draw-Text $g (Opt $Data Note) 8.5 $script:T.Muted 0 ($H - 18) 'Near' $false $W }
+}
+
+# Stacked horizontal bars: Data = @{ Items = @(@{Label; Parts=@(values); Display}); Legend=@(names) }
+function Draw-StackedBars($g,[float]$W,[float]$H,$Data) {
+    $items = @($Data.Items)
+    if (-not $items.Count) { Draw-Text $g $(if (Opt $Data Empty) { Opt $Data Empty } else { 'No data yet.' }) 10 $script:T.Muted 4 8; return }
+    $legendH = 24
+    $x = 0.0
+    $legend = @(Opt $Data Legend)
+    for ($k = 0; $k -lt $legend.Count; $k++) {
+        $b = New-Object Drawing.SolidBrush $script:T.Series[$k]; $g.FillEllipse($b, $x, 5, 10, 10); $b.Dispose()
+        Draw-Text $g $legend[$k] 9 $script:T.Muted ($x + 14) 1
+        $x += 24 + ($legend[$k].Length * 7)
+    }
+    $labelW = [Math]::Min(200, $W * 0.3); $valueW = 80
+    $rowH = [Math]::Min(30, ($H - $legendH) / $items.Count)
+    $max = 0.0; foreach ($i in $items) { $s = 0.0; foreach ($v in $i.Parts) { $s += [double]$v }; if ($s -gt $max) { $max = $s } }
+    if ($max -le 0) { $max = 1 }
+    $barX = $labelW + 8; $barW = [Math]::Max(20, $W - $barX - $valueW - 6)
+    $n = 0
+    foreach ($i in $items) {
+        $y = $legendH + $n * $rowH
+        Draw-Text $g $i.Label 9.5 $script:T.Ink 0 ($y + $rowH / 2 - 9) 'Near' $false $labelW
+        $bh = [Math]::Max(6, [Math]::Min(14, $rowH * 0.5)); $bx = $barX
+        $k = 0
+        foreach ($v in $i.Parts) {
+            $len = [float]($barW * ([double]$v / $max))
+            if ($len -ge 0.5) { $b = New-Object Drawing.SolidBrush $script:T.Series[$k]; $g.FillRectangle($b, $bx, ($y + ($rowH - $bh) / 2), $len, $bh); $b.Dispose(); $bx += $len }
+            $k++
+        }
+        Draw-Text $g $i.Display 9.5 $script:T.Muted ($W - 2) ($y + $rowH / 2 - 9) 'Far' $true $valueW
+        $n++
+    }
+}
+
+# Line chart: Data = @{ Series = @(@{Name; Color?; Points=@(@{X=[datetime]; Y=[double]})}); Unit='GB' }
+function Draw-LineChart($g,[float]$W,[float]$H,$Data) {
+    $series = @($Data.Series | Where-Object { @($_.Points).Count -gt 0 })
+    if (-not $series.Count) { Draw-Text $g $(if (Opt $Data Empty) { Opt $Data Empty } else { 'No history yet.' }) 10 $script:T.Muted 4 8; return }
+    $minX = [DateTime]::MaxValue; $maxX = [DateTime]::MinValue; $minY = [double]::MaxValue; $maxY = [double]::MinValue
+    foreach ($s in $series) { foreach ($p in $s.Points) {
+        if ($p.X -lt $minX) { $minX = $p.X }; if ($p.X -gt $maxX) { $maxX = $p.X }
+        if ($p.Y -lt $minY) { $minY = $p.Y }; if ($p.Y -gt $maxY) { $maxY = $p.Y } } }
+    $pad = [Math]::Max(1.0, ($maxY - $minY) * 0.15)
+    $minY = [Math]::Max(0, [Math]::Floor($minY - $pad)); $maxY = [Math]::Ceiling($maxY + $pad)
+    $left = 48; $bottom = 40; $top = 26; $right = 12
+    $pw = $W - $left - $right; $ph = $H - $top - $bottom
+    if ($pw -lt 20 -or $ph -lt 20) { return }
+    $span = ($maxX - $minX).TotalSeconds; if ($span -le 0) { $span = 1 }
+    $grid = New-Object Drawing.Pen $script:T.Border
+    for ($i = 0; $i -le 4; $i++) {
+        $yv = $minY + ($maxY - $minY) * $i / 4; $yy = $top + $ph - $ph * $i / 4
+        $g.DrawLine($grid, $left, $yy, ($left + $pw), $yy)
+        Draw-Text $g ('{0:N0}' -f $yv) 8.5 $script:T.Muted ($left - 6) ($yy - 8) 'Far' $false 44
+    }
+    $grid.Dispose()
+    Draw-Text $g ([string](Opt $Data Unit)) 8.5 $script:T.Muted 0 0
+    $sameDay = ($minX.Date -eq $maxX.Date)
+    $fmt = if ($sameDay) { 'HH:mm' } else { 'd MMM' }
+    $labels = 4; for ($i = 0; $i -le $labels; $i++) {
+        $t = $minX.AddSeconds($span * $i / $labels); $xx = $left + $pw * $i / $labels
+        Draw-Text $g $t.ToString($fmt, [Globalization.CultureInfo]::InvariantCulture) 8.5 $script:T.Muted $xx ($top + $ph + 6) 'Center' $false 70
+    }
+    $lx = $left
+    $k = 0
+    foreach ($s in $series) {
+        $col = if (Opt $s Color) { Opt $s Color } else { $script:T.Series[$k % $script:T.Series.Count] }
+        $pts = New-Object 'System.Collections.Generic.List[Drawing.PointF]'
+        foreach ($p in @($s.Points | Sort-Object { $_.X })) {
+            $xx = $left + $pw * (($p.X - $minX).TotalSeconds / $span)
+            $yy = $top + $ph - $ph * (($p.Y - $minY) / [Math]::Max(0.0001, ($maxY - $minY)))
+            $pts.Add((New-Object Drawing.PointF([float]$xx, [float]$yy)))
+        }
+        $pen = New-Object Drawing.Pen($col, 2.5); $pen.LineJoin = 'Round'
+        if ($pts.Count -gt 1) { $g.DrawLines($pen, $pts.ToArray()) }
+        $dot = New-Object Drawing.SolidBrush $col
+        foreach ($pt in $pts) { $g.FillEllipse($dot, ($pt.X - 3.5), ($pt.Y - 3.5), 7, 7) }
+        $pen.Dispose(); $dot.Dispose()
+        $lb = New-Object Drawing.SolidBrush $col; $g.FillEllipse($lb, ($lx), ($H - 14), 10, 10); $lb.Dispose()
+        Draw-Text $g $s.Name 9 $script:T.Muted ($lx + 14) ($H - 18)
+        $lx += 30 + $s.Name.Length * 7
+        $k++
+    }
+}
+
+# Theme application. Roles are carried in Control.Name.
+function Set-ButtonRole($b,[string]$Role) {
+    $b.Name = $Role
+    $b.FlatStyle = 'Flat'; $b.Cursor = [Windows.Forms.Cursors]::Hand
+    $T = $script:T
+    switch ($Role) {
+        'primary' { $b.BackColor = $T.Accent; $b.ForeColor = $T.AccentInk; $b.FlatAppearance.BorderSize = 0; $b.FlatAppearance.MouseOverBackColor = [Windows.Forms.ControlPaint]::Light($T.Accent, 0.15); $b.Font = New-Object Drawing.Font('Segoe UI Semibold', 10) }
+        'danger'  { $b.BackColor = $T.Bad; $b.ForeColor = (RGB 255 255 255); $b.FlatAppearance.BorderSize = 0; $b.FlatAppearance.MouseOverBackColor = [Windows.Forms.ControlPaint]::Light($T.Bad, 0.15) }
+        'nav'     { $b.BackColor = $T.Sidebar; $b.ForeColor = $T.SidebarInk; $b.FlatAppearance.BorderSize = 0; $b.FlatAppearance.MouseOverBackColor = $T.SidebarActive; $b.FlatAppearance.MouseDownBackColor = $T.SidebarActive }
+        'navactive' { $b.BackColor = $T.SidebarActive; $b.ForeColor = (RGB 255 255 255); $b.FlatAppearance.BorderSize = 0; $b.FlatAppearance.MouseOverBackColor = $T.SidebarActive }
+        'tile'    { $b.BackColor = $T.Surface; $b.ForeColor = $T.Ink; $b.FlatAppearance.BorderSize = 1; $b.FlatAppearance.BorderColor = $T.Border; $b.FlatAppearance.MouseOverBackColor = $T.AccentSoft; $b.Font = New-Object Drawing.Font('Segoe UI Semibold', 10.5) }
+        default   { $b.BackColor = $T.Surface; $b.ForeColor = $T.Ink; $b.FlatAppearance.BorderSize = 1; $b.FlatAppearance.BorderColor = $T.Border; $b.FlatAppearance.MouseOverBackColor = $T.AccentSoft }
+    }
+}
+function Set-GridTheme($g) {
+    $T = $script:T
+    $g.EnableHeadersVisualStyles = $false
+    $g.BackgroundColor = $T.Surface; $g.GridColor = $T.Border; $g.BorderStyle = 'None'
+    $g.CellBorderStyle = 'SingleHorizontal'; $g.ColumnHeadersBorderStyle = 'None'
+    $g.ColumnHeadersHeightSizeMode = 'DisableResizing'; $g.ColumnHeadersHeight = 38; $g.RowTemplate.Height = 32
+    $h = $g.ColumnHeadersDefaultCellStyle; $h.BackColor = $T.Surface2; $h.ForeColor = $T.Muted; $h.Font = New-Object Drawing.Font('Segoe UI Semibold', 9.5); $h.SelectionBackColor = $T.Surface2; $h.Padding = New-Object Windows.Forms.Padding(6,0,6,0)
+    $c = $g.DefaultCellStyle; $c.BackColor = $T.Surface; $c.ForeColor = $T.Ink; $c.SelectionBackColor = $T.AccentSoft; $c.SelectionForeColor = $T.Ink; $c.Padding = New-Object Windows.Forms.Padding(6,0,6,0)
+    $g.AlternatingRowsDefaultCellStyle.BackColor = $T.Surface2
+    foreach ($row in $g.Rows) { foreach ($cell in $row.Cells) { if ($cell.Style.ForeColor -eq $script:LastInk) { $cell.Style.ForeColor = $T.Ink } } }
+}
+$script:LastInk = $script:T.Ink
+function Apply-Theme($Control) {
+    $T = $script:T
+    # Frames carry whether the control sits on a card (surface) or the page.
+    $stack = New-Object 'System.Collections.Generic.Stack[object]'; $stack.Push(@{ C = $Control; OnSurface = $false })
+    while ($stack.Count) {
+        $frame = $stack.Pop(); $c = $frame.C; $onSurface = $frame.OnSurface
+        $name = [string]$c.Name
+        if ($name -eq 'card' -or $name -eq 'surface') { $onSurface = $true }
+        if ($c -is [Windows.Forms.Form]) { $c.BackColor = $T.Bg; $c.ForeColor = $T.Ink }
+        elseif ($c -is [Windows.Forms.DataGridView]) { Set-GridTheme $c }
+        elseif ($c -is [Windows.Forms.Button]) { Set-ButtonRole $c $(if ($name) { $name } else { 'secondary' }) }
+        elseif ($c -is [Windows.Forms.TextBox] -or $c -is [Windows.Forms.RichTextBox] -or $c -is [Windows.Forms.ListBox]) { $c.BackColor = $T.Surface; $c.ForeColor = $T.Ink; if ($c -is [Windows.Forms.TextBox] -and -not $c.Multiline) { $c.BorderStyle = 'FixedSingle' } }
+        elseif ($c -is [Windows.Forms.ComboBox]) { $c.FlatStyle = 'Flat'; $c.BackColor = $T.Surface; $c.ForeColor = $T.Ink }
+        elseif ($c -is [Windows.Forms.CheckBox] -or $c -is [Windows.Forms.RadioButton]) { $c.ForeColor = $T.Ink; $c.BackColor = [Drawing.Color]::Transparent }
+        elseif ($c -is [Windows.Forms.Label]) {
+            $c.BackColor = [Drawing.Color]::Transparent
+            switch -Regex ($name) {
+                '^muted$' { if ($c.Tag -is [string] -and $c.Tag) { } else { $c.ForeColor = $T.Muted } }
+                '^side' { $c.ForeColor = $T.SidebarInk }
+                '^sidetitle$' { $c.ForeColor = (RGB 255 255 255) }
+                default { $c.ForeColor = $T.Ink }
+            }
+            if ($name -eq 'muted' -and $c.Tag -is [string]) { $c.ForeColor = switch ($c.Tag) { 'good' { $T.Good } 'warn' { $T.Warn } 'bad' { $T.Bad } default { $T.Muted } } }
+        }
+        elseif ($c -is [Windows.Forms.PictureBox] -and $name -eq 'kpiicon') { $old = $c.Image; $c.Image = New-GlyphBitmap ([int]$c.Tag) $T.Accent 24; if ($old) { $old.Dispose() } }
+        elseif ($c -is [Windows.Forms.TabPage]) { $c.BackColor = $T.Bg; $c.ForeColor = $T.Ink }
+        elseif ($c -is [Windows.Forms.Panel] -or $c -is [Windows.Forms.SplitContainer] -or $c -is [Windows.Forms.TableLayoutPanel] -or $c -is [Windows.Forms.FlowLayoutPanel]) {
+            if ($name -like 'side*') { $c.BackColor = $T.Sidebar }
+            elseif ($onSurface -or $name -eq 'chart' -or $name -eq 'cardbody') { $c.BackColor = $T.Surface }
+            else { $c.BackColor = $T.Bg }
+            if ($name -eq 'card') { $c.Invalidate() }
+            if ($name -eq 'chart') { $c.Invalidate() }
+            if ($c -is [Windows.Forms.SplitContainer]) { $c.BackColor = $T.Border; $c.Panel1.BackColor = $T.Bg; $c.Panel2.BackColor = $T.Surface }
+        }
+        foreach ($child in $c.Controls) { $stack.Push(@{ C = $child; OnSurface = $onSurface }) }
+    }
+    # Labels inside cards sit on the card surface.
+    $script:LastInk = $T.Ink
+}

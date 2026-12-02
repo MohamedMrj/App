@@ -11,7 +11,8 @@
 
 | File | Role |
 |---|---|
-| `Dashboard.ps1` | UI: tabs, grids, dialogs, task runner, Help viewer |
+| `Dashboard.ps1` | UI: shell (sidebar, page header, status bar), pages, Home dashboard, dialogs, task runner, Help viewer |
+| `Engine\UiKit.ps1` | Light/dark palettes, theme application by control role (`Control.Name`: primary, danger, nav, card, muted...), cards, KPI tiles, GDI+ charts (donut, bars, stacked bars, line) |
 | `Engine\Common.ps1` | Settings, volume identity (Win32), drive snapshots, path validation, JSON helpers, app inventory |
 | `Engine\Worker.ps1` | Worker script wrapper, completion marker, stderr/CLIXML filtering, outcome rules, cancellation |
 | `Engine\Projects.ps1` | Project discovery, type/Git/size analysis, verified archive, guarded removal, verified restore |
@@ -22,6 +23,10 @@
 | `Engine\Install-Tracked.ps1` | Winget install/uninstall with before/after snapshots |
 | `Engine\Optimize-Windows.ps1` | One-time Windows debloat/privacy script (elevated, separate console) |
 | `Import-History.ps1` | Copies v1.0/1.1 history from `D:\SystemManagement` |
+
+## UI shell
+
+Pages are `TabPage`s in a `TabControl` whose tab strip is hidden. The control is placed inside a host panel and offset by its `DisplayRectangle`, so its border is never visible. The sidebar buttons select pages, and `Update-Nav` sets the active item, icons and page title. Charts are double-buffered panels that redraw from `Tag.Data` (`Set-ChartData`). Data for Home comes from live drive identity, completed audits (the Folders.csv of the latest audit is cached), the project index, cleanup candidates and archive records. `Apply-AppTheme` re-themes everything at runtime, and the choice is stored as `Theme` in Settings.json.
 
 ## Task flow
 
@@ -66,3 +71,6 @@ Restore               -> archive vs manifest listing -> Copy-TreeVerified (hash 
 6. Native stderr with `$ErrorActionPreference='Stop'` raises NativeCommandError: run git via `Invoke-NativeCapture`.
 7. BOM-less scripts are read as ANSI: keep `.ps1` files ASCII-only, and read the handbook explicitly as UTF-8.
 8. Parsing numbers from grid cells: use InvariantCulture. The user's culture uses a decimal comma.
+9. Under StrictMode, `$hashtable.MissingKey` throws: read optional fields with `Opt`.
+10. `Sort-Object X` on hashtables does nothing, and the sort is unstable, so the order gets scrambled: use `Sort-Object { $_.X }`.
+11. `Control.DrawToBitmap` does not render RichTextBox content (relevant for screenshot tests).
