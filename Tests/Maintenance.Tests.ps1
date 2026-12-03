@@ -401,3 +401,34 @@ Describe 'First-run setup (1.6.0)' {
     }
     $env:LOCALAPPDATA = $realLocal
 }
+
+Describe 'Duplicate keep rules (1.6.0)' {
+    . "$engine\Common.ps1"
+    . "$engine\Duplicates.ps1"
+    $files = @(
+        [pscustomobject]@{ Path = 'C:\x\a\old-long-name.bin'; Modified = '2020-01-01T00:00:00Z' },
+        [pscustomobject]@{ Path = 'C:\x\b\new.bin'; Modified = '2024-01-01T00:00:00Z' },
+        [pscustomobject]@{ Path = 'C:\x\keep\mid.bin'; Modified = '2022-01-01T00:00:00Z' }
+    )
+    It 'keeps the oldest by default' { (Get-KeepOrder $files 'Oldest')[0].Path | Should Be 'C:\x\a\old-long-name.bin' }
+    It 'can keep the newest' { (Get-KeepOrder $files 'Newest')[0].Path | Should Be 'C:\x\b\new.bin' }
+    It 'can keep the shortest path' { (Get-KeepOrder $files 'ShortestPath')[0].Path | Should Be 'C:\x\b\new.bin' }
+    It 'prefers a chosen folder, and falls back to the oldest when no copy is inside it' {
+        (Get-KeepOrder $files 'PreferFolder' 'C:\x\keep')[0].Path | Should Be 'C:\x\keep\mid.bin'
+        (Get-KeepOrder $files 'PreferFolder' 'C:\x\nothing')[0].Path | Should Be 'C:\x\a\old-long-name.bin'
+    }
+    It 'a folder name that only shares a prefix does not count as inside' {
+        (Get-KeepOrder $files 'PreferFolder' 'C:\x\kee')[0].Path | Should Be 'C:\x\a\old-long-name.bin'
+    }
+    It 'removal honours the keep rule and still verifies content' {
+        $root = Join-Path $TestDrive 'kr'; New-Item -ItemType Directory -Path "$root\a", "$root\b" -Force | Out-Null
+        $bytes = New-Object byte[] 3000; (New-Object Random 7).NextBytes($bytes)
+        [IO.File]::WriteAllBytes("$root\a\f.bin", $bytes); [IO.File]::WriteAllBytes("$root\b\f.bin", $bytes)
+        (Get-Item "$root\a\f.bin").LastWriteTimeUtc = [datetime]'2020-01-01'
+        $res = Find-DuplicateFiles -Roots @($root) -MinBytes 1000
+        $r = Remove-DuplicateExtras -Groups $res.Groups -KeepRule 'Newest' -Recycle { param($p) Remove-Item -LiteralPath $p }
+        $r.Moved | Should Be 1
+        Test-Path "$root\b\f.bin" | Should Be $true
+        Test-Path "$root\a\f.bin" | Should Be $false
+    }
+}

@@ -146,13 +146,30 @@ function Get-DuplicateWaste($Groups) {
     $t
 }
 
+# Orders one group so the copy to KEEP comes first. Ties fall back to oldest, then path, so the
+# result is deterministic. PreferFolder: copies inside that folder win; a group with none inside
+# it falls back to the oldest copy.
+function Get-KeepOrder($Files, [string]$Rule = 'Oldest', [string]$PreferFolder = '') {
+    $f = @($Files)
+    $oldest = { [datetime]$_.Modified }
+    switch ($Rule) {
+        'Newest'       { return @($f | Sort-Object @{ Expression = $oldest; Descending = $true }, @{ Expression = { $_.Path } }) }
+        'ShortestPath' { return @($f | Sort-Object @{ Expression = { $_.Path.Length } }, @{ Expression = $oldest }, @{ Expression = { $_.Path } }) }
+        'PreferFolder' {
+            $pf = if ($PreferFolder) { [IO.Path]::GetFullPath($PreferFolder).TrimEnd([char]92) + [char]92 } else { '' }
+            return @($f | Sort-Object @{ Expression = { if ($pf -and ([string]$_.Path).StartsWith($pf, 'OrdinalIgnoreCase')) { 0 } else { 1 } } }, @{ Expression = $oldest }, @{ Expression = { $_.Path } })
+        }
+        default        { return @($f | Sort-Object @{ Expression = $oldest }, @{ Expression = { $_.Path } }) }
+    }
+}
+
 # Sends all but the first (oldest) file of each group to the Recycle Bin. Before each move
 # the file and the kept copy are re-hashed; any mismatch or missing file means no deletion.
 function Remove-DuplicateExtras {
-    param([Parameter(Mandatory)]$Groups, [scriptblock]$Progress, [scriptblock]$Recycle = { param($p) Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin') })
+    param([Parameter(Mandatory)]$Groups, [scriptblock]$Progress, [ValidateSet('Oldest','Newest','ShortestPath','PreferFolder')][string]$KeepRule = 'Oldest', [string]$PreferFolder = '', [scriptblock]$Recycle = { param($p) Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin') })
     $moved = 0; $freed = [long]0; $refused = 0
     foreach ($g in $Groups) {
-        $files = @($g.Files)
+        $files = @(Get-KeepOrder $g.Files $KeepRule $PreferFolder)
         if ($files.Count -lt 2) { continue }
         $keep = [string]$files[0].Path
         if (-not [IO.File]::Exists($keep)) { $refused += ($files.Count - 1); continue }

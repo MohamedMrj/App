@@ -12,6 +12,7 @@ $engine = Join-Path $PSScriptRoot 'Engine'
 . "$engine\Help.ps1"
 . "$engine\Scheduled.ps1"
 . "$engine\Setup.ps1"
+. "$engine\Duplicates.ps1"
 $appVersion = $script:PccVersion
 function Alert([string]$message) { [void][Windows.Forms.MessageBox]::Show($message,'PC Control Center','OK','Information') }
 function Ask([string]$message) { [Windows.Forms.MessageBox]::Show($message,'Confirm operation','YesNo','Warning','Button2') -eq [Windows.Forms.DialogResult]::Yes }
@@ -1612,20 +1613,76 @@ function Start-HealthCheck {
     } '' $true
 }
 # ---- Duplicate files ----------------------------------------------------------
+function Show-DuplicateOptions {
+    $d=New-Object Windows.Forms.Form; $d.Text='Find duplicate files'; $d.Size=New-Object Drawing.Size(560,470); $d.StartPosition='CenterParent'; $d.Font=$font; $d.FormBorderStyle='FixedDialog'; $d.MaximizeBox=$false; $d.MinimizeBox=$false
+    $l=New-Object Windows.Forms.Label; $l.Text='Which folders should be searched? Only files inside these folders are compared. Nothing is changed by the search.'; $l.Location=New-Object Drawing.Point(20,14); $l.Size=New-Object Drawing.Size(510,40)
+    $list=New-Object Windows.Forms.CheckedListBox; $list.Location=New-Object Drawing.Point(20,58); $list.Size=New-Object Drawing.Size(510,200); $list.CheckOnClick=$true
+    foreach($r in @(Get-DefaultDuplicateRoots)){ [void]$list.Items.Add($r,$true) }
+    $add=New-Object Windows.Forms.Button; $add.Text='Add folder...'; $add.Location=New-Object Drawing.Point(20,266); $add.Size=New-Object Drawing.Size(120,30)
+    $add.Add_Click({
+        $fb=New-Object Windows.Forms.FolderBrowserDialog; $fb.Description='Choose a folder to search'
+        if($fb.ShowDialog($d) -eq 'OK'){
+            if(-not (Test-DuplicateRootAllowed $fb.SelectedPath)){ Alert 'That folder cannot be searched (a whole drive, Windows, Program Files and similar system locations are never searched).'; return }
+            if($list.Items.Contains($fb.SelectedPath)){ return }
+            [void]$list.Items.Add($fb.SelectedPath,$true)
+        }
+    }.GetNewClosure())
+    $l2=New-Object Windows.Forms.Label; $l2.Text='Ignore files smaller than'; $l2.Location=New-Object Drawing.Point(20,314); $l2.AutoSize=$true
+    $size=New-Object Windows.Forms.ComboBox; $size.DropDownStyle='DropDownList'; [void]$size.Items.AddRange(@('1 MB','10 MB','100 MB')); $size.SelectedIndex=0; $size.Location=New-Object Drawing.Point(190,310); $size.Width=100
+    $note=New-Object Windows.Forms.Label; $note.Text='Bigger limits are faster and show only the biggest wins.'; $note.Location=New-Object Drawing.Point(20,346); $note.Size=New-Object Drawing.Size(510,24)
+    $ok=New-Object Windows.Forms.Button; $ok.Text='Search'; $ok.DialogResult='OK'; $ok.Location=New-Object Drawing.Point(330,386); $ok.Size=New-Object Drawing.Size(90,34)
+    $cancel=New-Object Windows.Forms.Button; $cancel.Text='Cancel'; $cancel.DialogResult='Cancel'; $cancel.Location=New-Object Drawing.Point(430,386); $cancel.Size=New-Object Drawing.Size(90,34)
+    $d.AcceptButton=$ok; $d.CancelButton=$cancel; $d.Controls.AddRange(@($l,$list,$add,$l2,$size,$note,$ok,$cancel))
+    try{
+        if($d.ShowDialog($form) -ne 'OK'){ return $null }
+        $roots=@(foreach($i in $list.CheckedItems){ [string]$i })
+        if(-not $roots.Count){ Alert 'Tick at least one folder.'; return $null }
+        @{ Roots=$roots; MinKB=([int]($size.SelectedItem -replace ' MB','')*1024) }
+    } finally { $d.Dispose() }
+}
+function Show-KeepRuleDialog([string[]]$roots) {
+    $d=New-Object Windows.Forms.Form; $d.Text='Which copy should stay?'; $d.Size=New-Object Drawing.Size(560,400); $d.StartPosition='CenterParent'; $d.Font=$font; $d.FormBorderStyle='FixedDialog'; $d.MaximizeBox=$false; $d.MinimizeBox=$false
+    $l=New-Object Windows.Forms.Label; $l.Text='In every group of identical files, one copy stays. The others go to the Recycle Bin, where you can restore them.'; $l.Location=New-Object Drawing.Point(20,14); $l.Size=New-Object Drawing.Size(510,40)
+    $mk={ param([string]$t,[int]$y,[bool]$chk) $r=New-Object Windows.Forms.RadioButton; $r.Text=$t; $r.Location=New-Object Drawing.Point(24,$y); $r.Size=New-Object Drawing.Size(500,24); $r.Checked=$chk; $r }
+    $rOld=& $mk 'Keep the OLDEST copy (usually the original)' 62 $true
+    $rNew=& $mk 'Keep the NEWEST copy' 90 $false
+    $rShort=& $mk 'Keep the copy with the SHORTEST path' 118 $false
+    $rFolder=& $mk 'Keep the copy in this folder when there is one (otherwise the oldest):' 146 $false
+    $pick=New-Object Windows.Forms.ComboBox; $pick.DropDownStyle='DropDownList'; foreach($r in $roots){ [void]$pick.Items.Add($r) }; if($pick.Items.Count){ $pick.SelectedIndex=0 }; $pick.Location=New-Object Drawing.Point(44,174); $pick.Width=470; $pick.Enabled=$false
+    $rFolder.Add_CheckedChanged({ $pick.Enabled=$rFolder.Checked }.GetNewClosure())
+    $note=New-Object Windows.Forms.Label; $note.Text='Each file is compared again right before it is moved. Anything that changed since the search is left alone.'; $note.Location=New-Object Drawing.Point(20,224); $note.Size=New-Object Drawing.Size(510,40)
+    $ok=New-Object Windows.Forms.Button; $ok.Text='Move extra copies'; $ok.DialogResult='OK'; $ok.Location=New-Object Drawing.Point(300,300); $ok.Size=New-Object Drawing.Size(130,34)
+    $cancel=New-Object Windows.Forms.Button; $cancel.Text='Cancel'; $cancel.DialogResult='Cancel'; $cancel.Location=New-Object Drawing.Point(440,300); $cancel.Size=New-Object Drawing.Size(90,34)
+    $d.AcceptButton=$ok; $d.CancelButton=$cancel; $d.Controls.AddRange(@($l,$rOld,$rNew,$rShort,$rFolder,$pick,$note,$ok,$cancel))
+    try{
+        if($d.ShowDialog($form) -ne 'OK'){ return $null }
+        $rule=if($rNew.Checked){'Newest'}elseif($rShort.Checked){'ShortestPath'}elseif($rFolder.Checked -and $pick.SelectedItem){'PreferFolder'}else{'Oldest'}
+        @{ Rule=$rule; Folder=$(if($rule -eq 'PreferFolder'){ [string]$pick.SelectedItem }else{ '' }) }
+    } finally { $d.Dispose() }
+}
 function Start-DuplicateScan {
+    $opt=Show-DuplicateOptions
+    if(-not $opt){ return }
     $cmd='& '+(Quote-PS (Join-Path $engine 'Find-Duplicates.ps1'))
-    Start-Task 'Looking for duplicate files (read-only)' ($cmd+' -Action Scan -ResultFolder __TASK_FOLDER__') {
+    $rootArg=(@($opt.Roots | ForEach-Object { Quote-PS $_ }) -join ',')
+    $minKB=[int]$opt.MinKB
+    Start-Task 'Looking for duplicate files (read-only)' ($cmd+' -Action Scan -Roots '+$rootArg+' -MinKB '+$minKB+' -ResultFolder __TASK_FOLDER__') {
         param($folder)
         $file=Join-Path $folder 'Duplicates.json'
         $d=ConvertFrom-Json -InputObject (Get-Content -LiteralPath $file -Raw)
         $groups=@($d.Groups)
-        if(-not $groups.Count){ Alert "No duplicate files found.`r`n`r`nChecked $([long]$d.FilesSeen) files of 1 MB or more in your Downloads, Documents, Pictures, Videos, Music and Desktop folders."; return }
+        $scanned=@($d.Roots)
+        if(-not $groups.Count){ Alert "No duplicate files found.`r`n`r`nChecked $([long]$d.FilesSeen) files in:`r`n$($scanned -join "`r`n")"; return }
         $top=@($groups | Sort-Object { [long]$_.Size * (@($_.Files).Count-1) } -Descending | Select-Object -First 15)
         $lines=@(foreach($g in $top){ $fs=@($g.Files); "{0} each, {1} copies:`r`n{2}" -f (Format-Size ([long]$g.Size)),$fs.Count,((@($fs | ForEach-Object { '    '+$_.Path })) -join "`r`n") })
-        $text=(@("$($groups.Count) group(s) of identical files. You could free about $(Format-Size ([long]$d.WasteBytes)).",'','Largest groups:','')+$lines+@('','What happens when you click Move extra copies:','  - In every group the OLDEST copy stays. The others go to the Recycle Bin, so you can still restore them.','  - Each file is compared again right before it is moved. Anything that changed since the scan is left alone.','  - Hard links and files in use are never touched.')) -join "`r`n"
-        $answer=Show-TextDialog 'Duplicate files' $text 'Move extra copies to Recycle Bin' ''
+        $text=(@("$($groups.Count) group(s) of identical files. You could free about $(Format-Size ([long]$d.WasteBytes)).",'','Largest groups:','')+$lines+@('','Next you choose which copy stays in each group. Nothing is moved until you confirm.','Hard links and files in use are never touched.')) -join "`r`n"
+        $answer=Show-TextDialog 'Duplicate files' $text 'Choose which copy stays...' ''
         if(-not $answer.OK){ Set-Status 'Nothing was changed.'; return }
-        Start-Task 'Moving extra copies to the Recycle Bin' ($cmd+' -Action Remove -GroupsFile '+(Quote-PS $file)+' -ResultFolder __TASK_FOLDER__') {
+        $keep=Show-KeepRuleDialog $scanned
+        if(-not $keep){ Set-Status 'Nothing was changed.'; return }
+        $args2=' -Action Remove -GroupsFile '+(Quote-PS $file)+' -KeepRule '+$keep.Rule+' -ResultFolder __TASK_FOLDER__'
+        if($keep.Folder){ $args2+=' -PreferFolder '+(Quote-PS $keep.Folder) }
+        Start-Task 'Moving extra copies to the Recycle Bin' ($cmd+$args2) {
             param($f2)
             $r=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $f2 'DuplicatesResult.json') -Raw)
             Alert "Done. $([long]$r.Moved) file(s) moved to the Recycle Bin (about $(Format-Size ([long]$r.FreedBytes))).`r`n`r`nLeft alone because they changed or were unsafe: $([long]$r.Refused).`r`nSpace is freed when you empty the Recycle Bin."
@@ -1865,6 +1922,14 @@ if($env:PCC_SMOKE_RESULT){
             try{ Switch-Theme $script:startTheme }catch{}
         }
         try{ $tabs.SelectedTab=$helpTab; Show-Help 'Projects'; $lines.Add("HELPTEXT $($script:helpCurrent.Title) chars=$($helpView.TextLength) commands=$($helpCmds.Items.Count)") }catch{ $lines.Add("HELPTEXT FAIL $($_.Exception.Message)") }
+        if($env:PCC_SMOKE_DIALOG_DIR){
+            # Test hook: show each dialog, capture it after a moment, close it with Cancel (nothing is changed).
+            $script:dlgTimer=New-Object Windows.Forms.Timer; $script:dlgTimer.Interval=700
+            $script:dlgTimer.Add_Tick({ foreach($f in @([Windows.Forms.Application]::OpenForms)){ if($f -ne $form -and $f.Visible){ try{ $bmp=New-Object Drawing.Bitmap $f.Width,$f.Height; $f.DrawToBitmap($bmp,(New-Object Drawing.Rectangle(0,0,$f.Width,$f.Height))); $bmp.Save((Join-Path $env:PCC_SMOKE_DIALOG_DIR (($f.Text -replace '[^A-Za-z]','')+'.png')),[Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose() }catch{}; $f.DialogResult='Cancel'; $f.Close() } } })
+            $script:dlgTimer.Start()
+            foreach($fn in @('Show-DuplicateOptions','(Show-KeepRuleDialog @("C:\Users"))')){ try{ if($fn -like 'Show-*'){ [void](& $fn) } else { [void](Invoke-Expression $fn) }; $lines.Add("DIALOG OK $fn") }catch{ $lines.Add("DIALOG FAIL $fn $($_.Exception.Message)") } }
+            $script:dlgTimer.Stop()
+        }
         if($env:PCC_SMOKE_WIZARD_SHOT){ try{ Show-SetupWizard $false; $lines.Add("WIZARD OK shot=$(Test-Path -LiteralPath $env:PCC_SMOKE_WIZARD_SHOT)") }catch{ $lines.Add("WIZARD FAIL $($_.Exception.Message)") } }
         $lines.Add("STATUS $($status.Text)")
         [IO.File]::WriteAllLines($env:PCC_SMOKE_RESULT,$lines)

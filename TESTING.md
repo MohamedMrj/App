@@ -16,7 +16,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Syste
 
   It then closes itself. Add `-Screenshots <folder>` to save a PNG of every page in the light and dark themes, and review them after UI changes. RichTextBox content (Help text) does not appear in these screenshots; the smoke output checks it instead.
 
-v1.6.0 result: **128/128 tests passed; smoke test passed** (3 December 2026). Real-machine read-only checks: dev storage report, dev cache preview (uv, npm, pnpm), system health check, duplicate scan of the personal folders. Not run on the real machine: the real cache clean-up commands and moving real duplicates to the Recycle Bin (covered by tests with fake tools and a stubbed recycler).
+v1.6.0 result: **134/134 tests passed; smoke test passed** (3 December 2026). Real-machine read-only checks: dev storage report, dev cache preview (uv, npm, pnpm), system health check, duplicate scan of the personal folders. Not run on the real machine: the real cache clean-up commands and moving real duplicates to the Recycle Bin (covered by tests with fake tools and a stubbed recycler).
 Fresh-install check: `Tests\Smoke-Dashboard.ps1 -FreshInstall` runs the dashboard against an empty temporary LOCALAPPDATA, as on a new PC. The smoke test also restores your Settings.json afterwards, so test runs never change your preferences.
 
 

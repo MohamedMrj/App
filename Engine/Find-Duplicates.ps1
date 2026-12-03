@@ -1,13 +1,15 @@
 #requires -Version 5.1
 # Worker entry point: Clean up -> Find duplicate files. Scan is read-only.
-# Remove sends extra copies (never the oldest copy of a group) to the Recycle Bin.
+# Remove sends extra copies to the Recycle Bin; one copy per group always stays (KeepRule).
 [CmdletBinding()]
 param(
     [ValidateSet('Scan','Remove')][string]$Action = 'Scan',
     [string[]]$Roots = @(),
     [ValidateRange(1,1048576)][int]$MinKB = 1024,
     [string]$ResultFolder,
-    [string]$GroupsFile
+    [string]$GroupsFile,
+    [ValidateSet('Oldest','Newest','ShortestPath','PreferFolder')][string]$KeepRule = 'Oldest',
+    [string]$PreferFolder = ''
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\Common.ps1"
@@ -25,7 +27,7 @@ if ($Action -eq 'Scan') {
 if (-not $GroupsFile -or -not (Test-Path -LiteralPath $GroupsFile -PathType Leaf)) { throw 'The scan result is missing. Scan again.' }
 $data = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $GroupsFile -Raw)
 $groups = @(foreach ($g in $data.Groups) { [pscustomobject]@{ Hash = [string]$g.Hash; Size = [long]$g.Size; Files = @(foreach ($f in $g.Files) { [pscustomobject]@{ Path = [string]$f.Path; Modified = [string]$f.Modified } }) } })
-& $say 'Moving extra copies to the Recycle Bin. The oldest copy of every group stays. Each file is re-checked first.'
-$res = Remove-DuplicateExtras -Groups $groups -Progress $say
+& $say "Moving extra copies to the Recycle Bin. One copy of every group stays (rule: $KeepRule). Each file is re-checked first."
+$res = Remove-DuplicateExtras -Groups $groups -Progress $say -KeepRule $KeepRule -PreferFolder $PreferFolder
 if ($ResultFolder) { Save-Json $res (Join-Path $ResultFolder 'DuplicatesResult.json') }
 & $say ("Done: {0} file(s) moved to the Recycle Bin (about {1:N0} MB). Left alone because they changed or were unsafe: {2}." -f $res.Moved, ($res.FreedBytes / 1MB), $res.Refused)
