@@ -1,0 +1,149 @@
+# Pester 3.4 syntax. Folder index, storage-check retention and junk cleanup.
+# Everything happens under TestDrive; LOCALAPPDATA is redirected.
+$engine = Join-Path (Split-Path -Parent $PSScriptRoot) 'Engine'
+
+Describe 'Folder index (Storage page)' {
+    $realLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"
+    $csv = Join-Path $TestDrive 'Folders.csv'
+    $lines = @('"Path","Bytes","GiB"', '"C:\","1000","0"', '"C:\Windows","600","0"', '"C:\Windows\System32","500","0"', '"C:\Users","300","0"', '"D:\","50","0"', '"C:\Program Files (x86)","10","0"')
+    [IO.File]::WriteAllLines($csv, $lines, (New-Object Text.UTF8Encoding($true)))
+    $idx = Read-FolderIndex $csv
+    It 'finds drive roots' { @($idx.Roots).Count | Should Be 2; (@($idx.Roots | ForEach-Object { $_.Path }) -join ',') | Should Be 'C:\,D:\' }
+    It 'groups children under their parent, case-insensitively' {
+        $kids = $idx.Children['c:\'].ToArray()
+        $kids.Count | Should Be 3
+        (@($kids | Sort-Object { $_.Bytes } -Descending | ForEach-Object { $_.Name }) -join ',') | Should Be 'Windows,Users,Program Files (x86)'
+        $idx.Children['c:\windows'].ToArray()[0].Name | Should Be 'System32'
+    }
+    It 'keeps sizes by lower-case path' { $idx.Size['c:\windows'] | Should Be 600 }
+    It 'computes parent paths' {
+        Get-ParentPath 'C:\Windows' | Should Be 'C:\'
+        Get-ParentPath 'C:\Windows\System32' | Should Be 'C:\Windows'
+        Get-ParentPath 'C:\' | Should Be ''
+    }
+    It 'returns an empty index for a missing file' { @((Read-FolderIndex (Join-Path $TestDrive 'none.csv')).Roots).Count | Should Be 0 }
+    It 'reads columns by header name, in any order' {
+        $p = Join-Path $TestDrive 'Swapped.csv'
+        [IO.File]::WriteAllLines($p, @('"GiB","Bytes","Path"', '"0","77","C:\"', '"0","33","C:\X"'))
+        $i2 = Read-FolderIndex $p
+        $i2.Size['c:\x'] | Should Be 33
+    }
+    $env:LOCALAPPDATA = $realLocal
+}
+
+Describe 'Storage check retention' {
+    $realLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"
+    $root = Join-Path $TestDrive 'Audits'
+    New-Item -ItemType Directory -Path $root | Out-Null
+    function New-FakeAudit([string]$name,[bool]$complete) {
+        $d = Join-Path $root $name; New-Item -ItemType Directory -Path $d | Out-Null
+        'x' * 100 | Set-Content (Join-Path $d 'Folders.csv')
+        if ($complete) {
+            foreach ($f in @('Drives.json','Apps.json','Report.html')) { 'x' | Set-Content (Join-Path $d $f) }
+            '{"Completed":"2026-12-01T10:00:00"}' | Set-Content (Join-Path $d 'Complete.json')
+        }
+        $d
+    }
+    # Oldest ... newest: 12 completed checks, one old unfinished, one fresh unfinished.
+    foreach ($i in 1..12) { [void](New-FakeAudit ('Audit-202612{0:D2}-100000-{1:x6}' -f $i, $i) $true) }
+    $oldBad = New-FakeAudit 'Audit-20261101-100000-bbbbbb' $false
+    (Get-Item $oldBad).LastWriteTime = (Get-Date).AddDays(-3)
+    $freshBad = New-FakeAudit 'Audit-20261230-100000-cccccc' $false
+    New-Item -ItemType Directory -Path (Join-Path $root 'Notes') | Out-Null
+    $plan = @(Get-AuditPrunePlan $root 10)
+    It 'removes older completed checks beyond the newest 10 but keeps the baseline' {
+        $names = @($plan | ForEach-Object { $_.Name })
+        $names -contains 'Audit-20261202-100000-000002' | Should Be $true     # 2nd oldest: removable
+        $names -contains 'Audit-20261201-100000-000001' | Should Be $false    # oldest: baseline, kept
+        $names -contains 'Audit-20261212-100000-00000c' | Should Be $false    # newest: kept
+    }
+    It 'removes unfinished checks only when they are old' {
+        $names = @($plan | ForEach-Object { $_.Name })
+        $names -contains 'Audit-20261101-100000-bbbbbb' | Should Be $true
+        $names -contains 'Audit-20261230-100000-cccccc' | Should Be $false
+    }
+    It 'never lists folders that are not storage checks' { @($plan | Where-Object { $_.Name -eq 'Notes' }).Count | Should Be 0 }
+    It 'keeps named checks' {
+        $p2 = @(Get-AuditPrunePlan $root 10 @('Audit-20261202-100000-000002'))
+        @($p2 | Where-Object { $_.Name -eq 'Audit-20261202-100000-000002' }).Count | Should Be 0
+    }
+    It 'reports sizes' { ($plan | Measure-Object Bytes -Sum).Sum -gt 0 | Should Be $true }
+    It 'refuses a plan entry outside the storage check folder' {
+        $evil = [pscustomobject]@{ Path = (Join-Path $TestDrive 'Notes'); Bytes = 0 }
+        { Remove-AuditRuns @($evil) $root } | Should Throw
+        Test-Path (Join-Path $root 'Notes') | Should Be $true
+    }
+    It 'removes exactly the planned folders' {
+        $r = Remove-AuditRuns $plan $root
+        $r.Removed | Should Be $plan.Count
+        Test-Path (Join-Path $root 'Audit-20261202-100000-000002') | Should Be $false
+        Test-Path (Join-Path $root 'Audit-20261201-100000-000001') | Should Be $true
+        Test-Path (Join-Path $root 'Audit-20261230-100000-cccccc') | Should Be $true
+    }
+    $env:LOCALAPPDATA = $realLocal
+}
+
+Describe 'Junk cleanup (temporary files)' {
+    $realLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"
+    . "$engine\Junk.ps1"
+    $temp = Join-Path $env:LOCALAPPDATA 'Temp'
+    New-Item -ItemType Directory -Path $temp -Force | Out-Null
+    function New-OldFile([string]$path,[int]$days) {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
+        'data' * 100 | Set-Content $path
+        $f = Get-Item $path; $f.LastWriteTime = (Get-Date).AddDays(-$days); $f.CreationTime = (Get-Date).AddDays(-$days)
+    }
+    New-OldFile (Join-Path $temp 'old1.tmp') 10
+    New-OldFile (Join-Path $temp 'sub\old2.tmp') 10
+    New-OldFile (Join-Path $temp 'recent.tmp') 0
+    New-OldFile (Join-Path $temp 'ro.tmp') 10
+    (Get-Item (Join-Path $temp 'ro.tmp')).IsReadOnly = $true
+    (Get-Item (Join-Path $temp 'sub')).LastWriteTime = (Get-Date).AddDays(-10)
+    It 'only allows the current user Temp folder' {
+        Test-TempRootAllowed $temp | Should Be $true
+        Test-TempRootAllowed 'C:\' | Should Be $false
+        Test-TempRootAllowed 'C:\Windows\Temp' | Should Be $false
+        Test-TempRootAllowed (Join-Path $env:LOCALAPPDATA 'Documents') | Should Be $false
+        Test-TempRootAllowed 'relative\Temp' | Should Be $false
+        { Get-TempPlan 'C:\Windows' 2 } | Should Throw
+    }
+    It 'previews old files without deleting anything' {
+        $plan = Get-TempPlan $temp 2
+        $plan.FileCount | Should Be 3
+        $plan.Recent | Should Be 1
+        $plan.Bytes -gt 0 | Should Be $true
+        (Get-ChildItem $temp -Recurse -File).Count | Should Be 4
+    }
+    It 'deletes only old files and keeps recent ones' {
+        $r = Invoke-TempCleanup $temp 2
+        $r.Deleted | Should Be 3
+        Test-Path (Join-Path $temp 'recent.tmp') | Should Be $true
+        Test-Path (Join-Path $temp 'old1.tmp') | Should Be $false
+        Test-Path (Join-Path $temp 'ro.tmp') | Should Be $false      # read-only files are removed too
+        Test-Path (Join-Path $temp 'sub') | Should Be $false         # old folder left empty is removed
+    }
+    It 'skips a file that is in use instead of failing' {
+        New-OldFile (Join-Path $temp 'locked.tmp') 10
+        $fs = [IO.File]::Open((Join-Path $temp 'locked.tmp'), 'Open', 'Read', 'None')
+        try { $r = Invoke-TempCleanup $temp 2 } finally { $fs.Dispose() }
+        $r.Skipped | Should Be 1
+        Test-Path (Join-Path $temp 'locked.tmp') | Should Be $true
+    }
+    It 'does not follow or delete through a junction' {
+        $outside = Join-Path $TestDrive 'Outside'; New-Item -ItemType Directory -Path $outside | Out-Null
+        New-OldFile (Join-Path $outside 'precious.txt') 30
+        cmd /c mklink /J "$temp\jlink" "$outside" | Out-Null
+        $plan = Get-TempPlan $temp 2
+        $plan.Links | Should Be 1
+        $null = Invoke-TempCleanup $temp 2
+        Test-Path (Join-Path $outside 'precious.txt') | Should Be $true
+        cmd /c rmdir "$temp\jlink" | Out-Null
+    }
+    $env:LOCALAPPDATA = $realLocal
+}

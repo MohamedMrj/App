@@ -13,10 +13,11 @@
 |---|---|
 | `Dashboard.ps1` | UI: shell (sidebar, page header, status bar), pages, Home dashboard, dialogs, task runner, Help viewer |
 | `Engine\UiKit.ps1` | Light/dark palettes, theme application by control role (`Control.Name`: primary, danger, nav, card, muted...), cards, KPI tiles, GDI+ charts (donut, bars, stacked bars, line) |
-| `Engine\Common.ps1` | Settings, volume identity (Win32), drive snapshots, path validation, JSON helpers, app inventory |
+| `Engine\Common.ps1` | Settings, volume identity (Win32), drive snapshots, path validation, JSON helpers, app inventory, folder index of a storage check (compiled `PCC.FolderIndex`), storage-check retention (`Get-AuditPrunePlan`, `Remove-AuditRuns`) |
 | `Engine\Worker.ps1` | Worker script wrapper, completion marker, stderr/CLIXML filtering, outcome rules, cancellation |
 | `Engine\Projects.ps1` | Project discovery, type/Git/size analysis, verified archive, guarded removal, verified restore |
 | `Engine\Project-Manager.ps1` | CLI entry for project actions (used by the worker; usable from a terminal) |
+| `Engine\Junk.ps1`, `Engine\Clean-Junk.ps1` | Everyday junk: current user's Temp folder (age limit, links never followed, files in use skipped) and the Recycle Bin. `Clean-Junk.ps1` is the worker entry point (Preview / Clean) |
 | `Engine\Help.ps1` | Parses `Docs\Handbook.md` into sections and commands; maps tabs to topics |
 | `Engine\Audit-PC.ps1` | Read-only storage audit (full, or `-LocalOnly` for C: only) |
 | `Engine\Cleanup-PC.ps1` | Guarded deletion of one regeneratable dependency folder |
@@ -24,6 +25,10 @@
 | `Engine\Optimize-Windows.ps1` | One-time Windows debloat/privacy script (elevated, separate console) |
 | `Import-History.ps1` | Copies v1.0/1.1 history from `D:\SystemManagement` |
 | `Launcher\Launcher.cs`, `Launcher\Build-Launcher.ps1` | Build `PC Control Center.exe`, a Windows-subsystem launcher with no console window. It starts powershell.exe with CreateNoWindow and reports a failed start with a dialog and a log. Build output, not committed |
+
+## Simple and advanced mode
+
+Pages are grouped in the sidebar by `Build-Nav`. Entries marked advanced (History, Developer, Dev tools, System, Activity) are hidden by `Set-AdvancedMode` unless `ShowAdvanced` is true in Settings.json. Page and tab names (`TabPage.Text`) stay the same in both modes, because Help topics, F1 and the smoke test use them. Only the sidebar entries are hidden.
 
 ## UI shell
 

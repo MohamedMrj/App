@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.5.0 - 3 December 2026 (simpler and more powerful)
+
+### Simpler
+- **Everyday pages only, by default.** The sidebar now has three groups: Overview (Home), Your PC (Storage, Clean up, Projects, Apps) and Help and settings. History, Developer, Dev tools, System and Activity are advanced pages, hidden until **Show advanced pages** is switched on (sidebar footer or Settings). The choice is remembered.
+- **Status banner on Home** with one plain sentence (*Your PC is in good shape* / *A few things are worth a look* / *Something needs your attention*) and a single button for the best next step.
+- **Plain wording** throughout: storage checks instead of audits and snapshots, *Last two checks*, *Earlier check* / *Later check*, *Search* and *Details* for apps, messages that say what to do next.
+- **Free-space warnings fit the disk:** amber under 20% or 60 GB free, red under 10% or 25 GB free (was a fixed 150 / 50 GB).
+- **Apps** page lists your programs, hides Windows built-in packages (GUID-named system entries), has a name filter, and a new **Search** button that finds winget package IDs by name.
+- **Projects** buttons are grouped under *Selected project* and *External drive*.
+
+### More powerful
+- **Browse folders** (Storage page): a size-sorted folder explorer built from the latest storage check. Double-click to drill down, **Up** to go back, a bar for each folder's share of its parent, **Open in Explorer**. Replaces the flat list where every nested folder appeared separately.
+- **Clean up junk files:** finds the current user's temporary files older than 2 days and the Recycle Bin, shows both sizes in a confirmation window, then cleans. Files in use are skipped, links are never followed, the Recycle Bin is emptied only if ticked. Available from Home and the Clean up page.
+- **Tidy old storage checks** (Settings): keeps the 10 newest checks, the first one and named ones; removes the rest after confirmation (each check is about 8 MB). Closes the "audit retention" item of the roadmap.
+- The folder data of a storage check (60,000+ rows) is parsed once, in about 0.2 s, by a small compiled helper, and shared by Home and Storage. (A first pure-PowerShell version took 2-4 s and was replaced after measuring.)
+
+### Fixed
+- Closing the app was blocked while the elevated Windows-optimization console was open, even though the app cannot cancel it. It now only blocks for tasks it can cancel.
+- The app list was re-read from the registry and the Store on every refresh (including after every task). It is now read when the Apps page is opened.
+- Toolbar labels, text boxes and drop-downs were misaligned against the buttons.
+- A full check that silently covered only C: when the external drive was offline is now described as *Full check (all drives)*, and the drives it covered are shown in the check's name.
+
+### Visual
+- Sidebar section headings, a status banner with state icon, folder share bars, tidier toolbars, friendlier empty states. Both themes.
+
+### Tests
+- 95 automated tests (was 75): folder index, storage-check retention (including baseline and link safety), junk clean-up (age limit, read-only files, locked files, junction safety, allowed folder), grid sorting by hidden numeric value. The UI smoke test now also checks folder browsing, the banner, simple/advanced mode and the Apps filter.
+
 ## 1.4.1 — 2 December 2026
 
 ### Fixed

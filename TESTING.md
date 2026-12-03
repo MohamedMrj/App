@@ -16,6 +16,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Syste
 
   It then closes itself. Add `-Screenshots <folder>` to save a PNG of every page in the light and dark themes, and review them after UI changes. RichTextBox content (Help text) does not appear in these screenshots; the smoke output checks it instead.
 
+v1.5.0 result: **95/95 tests passed; smoke test passed in both themes** (3 December 2026). Real-machine checks for 1.5.0: junk preview against the real Temp folder (read-only); junk clean in a sandbox with a redirected Temp folder; folder browsing against the real 60,400-folder storage check. The interactive confirmation windows and a real clean-up of the real Temp folder and Recycle Bin were not exercised by automation.
+
 v1.4.0 result: **75/75 tests passed; smoke test passed in both themes** (2 December 2026).
 
 ## Real-machine checks done for v1.4.0 (2 December 2026)
@@ -48,6 +50,10 @@ The test project and its archive were deleted afterwards. Physically unplugging 
 | Archive | byte-identical copy, timestamps, read-only attribute, empty folders, manifest on C: and D:, integrity verification |
 | Removal guards | wrong confirmation, source changed, archive tampered, folder in use by a process, same-size/same-time content change, case-only rename, excluded folder changed, junction target survives |
 | Restore | from archive, no overwrite, archive differs from manifest, external copy, refuses staging and recorded-archive folders |
+| Folder index (1.5.0) | drive roots, parent grouping, case-insensitive lookup, header-driven columns, empty index for a missing file |
+| Storage check retention (1.5.0) | newest 10 and the baseline kept, named checks kept, fresh unfinished checks kept, non-check folders ignored, refuses paths outside the folder |
+| Junk clean-up (1.5.0) | only the user Temp folder allowed, preview deletes nothing, age limit, read-only files, files in use skipped, junctions neither followed nor removed |
+| Grid sorting (1.5.0) | size labels sort by their numeric tag, numbers sort numerically, text falls back |
 | Preflight blockers | unregistered or mismatched drive, links in non-excluded dependencies, dot/space names, destination path length |
 
 ## Manual checks still required

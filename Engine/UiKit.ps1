@@ -9,14 +9,14 @@ $script:Themes = @{
         Bg=(RGB 243 245 249); Surface=(RGB 255 255 255); Surface2=(RGB 247 249 252); Border=(RGB 226 231 239)
         Ink=(RGB 27 36 48); Muted=(RGB 102 112 133); Accent=(RGB 47 111 237); AccentInk=(RGB 255 255 255); AccentSoft=(RGB 232 240 254)
         Good=(RGB 18 161 80); Warn=(RGB 217 145 0); Bad=(RGB 214 69 69); Track=(RGB 230 234 241)
-        Sidebar=(RGB 17 24 39); SidebarInk=(RGB 203 213 225); SidebarActive=(RGB 37 49 72); SidebarAccent=(RGB 96 165 250)
+        Sidebar=(RGB 17 24 39); SidebarMuted=(RGB 120 134 158); SidebarInk=(RGB 203 213 225); SidebarActive=(RGB 37 49 72); SidebarAccent=(RGB 96 165 250)
         Series=@((RGB 47 111 237),(RGB 139 92 246),(RGB 20 184 166),(RGB 245 158 11),(RGB 236 72 153),(RGB 100 116 139))
     }
     Dark = @{
         Bg=(RGB 15 17 21); Surface=(RGB 24 27 34); Surface2=(RGB 30 34 43); Border=(RGB 44 49 60)
         Ink=(RGB 230 232 238); Muted=(RGB 154 163 178); Accent=(RGB 76 141 255); AccentInk=(RGB 255 255 255); AccentSoft=(RGB 33 47 77)
         Good=(RGB 52 199 120); Warn=(RGB 240 180 41); Bad=(RGB 240 98 98); Track=(RGB 44 49 60)
-        Sidebar=(RGB 10 12 16); SidebarInk=(RGB 170 180 196); SidebarActive=(RGB 30 38 56); SidebarAccent=(RGB 96 165 250)
+        Sidebar=(RGB 10 12 16); SidebarMuted=(RGB 110 122 142); SidebarInk=(RGB 170 180 196); SidebarActive=(RGB 30 38 56); SidebarAccent=(RGB 96 165 250)
         Series=@((RGB 76 141 255),(RGB 167 139 250),(RGB 45 212 191),(RGB 251 191 36),(RGB 244 114 182),(RGB 148 163 184))
     }
 }
@@ -284,6 +284,43 @@ function Draw-LineChart($g,[float]$W,[float]$H,$Data) {
     }
 }
 
+# Grid cell painter for a column named 'Share': value is a percentage (invariant
+# culture string, 0-100) drawn as a bar with the number beside it.
+function Paint-ShareCell($Grid,$e) {
+    if ($e.RowIndex -lt 0 -or $e.ColumnIndex -lt 0) { return }
+    if ($Grid.Columns[$e.ColumnIndex].Name -ne 'Share') { return }
+    $e.Handled = $true
+    $e.PaintBackground($e.ClipBounds, $true)
+    $pct = 0.0
+    [void][double]::TryParse([string]$e.Value, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$pct)
+    $pct = [Math]::Max(0.0, [Math]::Min(100.0, $pct))
+    $r = $e.CellBounds
+    $textW = 46; $barH = 8
+    $barW = [float]([Math]::Max(10, $r.Width - 20 - $textW))
+    $x = [float]($r.X + 8); $y = [float]($r.Y + ($r.Height - $barH) / 2)
+    $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+    $track = New-RoundedPath (New-Object Drawing.RectangleF($x, $y, $barW, $barH)) ($barH / 2)
+    $tb = New-Object Drawing.SolidBrush $script:T.Track; $g.FillPath($tb, $track); $tb.Dispose(); $track.Dispose()
+    if ($pct -gt 0) {
+        $len = [float]([Math]::Max($barH, $barW * $pct / 100.0))
+        $col = if ($pct -ge 50) { $script:T.Warn } else { $script:T.Accent }
+        $fp = New-RoundedPath (New-Object Drawing.RectangleF($x, $y, $len, $barH)) ($barH / 2)
+        $fb = New-Object Drawing.SolidBrush $col; $g.FillPath($fb, $fp); $fb.Dispose(); $fp.Dispose()
+    }
+    $f = New-Object Drawing.Font('Segoe UI', 9)
+    $br = New-Object Drawing.SolidBrush $script:T.Muted
+    $sf = New-Object Drawing.StringFormat; $sf.Alignment = 'Far'; $sf.LineAlignment = 'Center'
+    $g.DrawString(('{0:N0}%' -f $pct), $f, $br, (New-Object Drawing.RectangleF(($r.Right - $textW - 6), $r.Y, $textW, $r.Height)), $sf)
+    $f.Dispose(); $br.Dispose(); $sf.Dispose()
+}
+# Sort key of two grid cells: a numeric Tag (e.g. bytes behind a "1.2 GB" label)
+# wins, then invariant numbers, otherwise the caller falls back to text order.
+function Compare-GridCells($Grid,$e) {
+    $a = 0.0; $b = 0.0; $inv = [Globalization.CultureInfo]::InvariantCulture; $st = [Globalization.NumberStyles]::Float
+    $t1 = $Grid.Rows[$e.RowIndex1].Cells[$e.Column.Index].Tag; $t2 = $Grid.Rows[$e.RowIndex2].Cells[$e.Column.Index].Tag
+    if ($null -ne $t1 -and $null -ne $t2 -and $t1 -is [ValueType] -and $t2 -is [ValueType]) { $e.SortResult = ([double]$t1).CompareTo([double]$t2); $e.Handled = $true; return }
+    if ([double]::TryParse([string]$e.CellValue1, $st, $inv, [ref]$a) -and [double]::TryParse([string]$e.CellValue2, $st, $inv, [ref]$b)) { $e.SortResult = $a.CompareTo($b); $e.Handled = $true }
+}
 # Theme application. Roles are carried in Control.Name.
 function Set-ButtonRole($b,[string]$Role) {
     $b.Name = $Role
@@ -328,6 +365,7 @@ function Apply-Theme($Control) {
             $c.BackColor = [Drawing.Color]::Transparent
             switch -Regex ($name) {
                 '^muted$' { if ($c.Tag -is [string] -and $c.Tag) { } else { $c.ForeColor = $T.Muted } }
+                '^sidesection$' { $c.ForeColor = $T.SidebarMuted }
                 '^side' { $c.ForeColor = $T.SidebarInk }
                 '^sidetitle$' { $c.ForeColor = (RGB 255 255 255) }
                 default { $c.ForeColor = $T.Ink }

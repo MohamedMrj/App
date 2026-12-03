@@ -5,9 +5,11 @@ These rules are mandatory. Each one names the mechanism that enforces it.
 | Rule | Enforcement |
 |---|---|
 | Read-only by default | Audit, Scan projects, Preflight, Verify archive and all inspection buttons only read. Their only writes go to their own report/cache files |
-| Preview before change | Archive runs a separate preflight, which the user must review before confirming. Cleanup has Preview. Winget shows the proposed command |
+| Preview before change | Archive runs a separate preflight, which the user must review before confirming. Cleanup has Preview, and junk clean-up shows its sizes in a confirmation window first. Winget shows the proposed command |
 | Explicit confirmation | Every change asks first. Remove local copy additionally requires typing the exact project name |
 | Never delete because something is large | Cleanup accepts only marker-verified dependency folders that have lockfiles. Archive removal deletes only content proven identical to a verified archive |
+| Junk clean-up is narrow | `Clean-Junk.ps1` accepts only the current user's `Temp` folder (`Test-TempRootAllowed`: leaf named Temp, strictly inside LOCALAPPDATA or the user profile, not a link). It removes only files older than the age limit (default 2 days) by both write and creation time, never follows or removes links, skips files in use instead of forcing them, and empties the Recycle Bin only when explicitly ticked |
+| Tidying old storage checks keeps the baseline | `Remove-AuditRuns` removes only folders named `Audit-<date>-<id>` directly inside `Logs\Audits`, never links. The newest 10 finished checks, the oldest finished check and named checks are always kept. Only stored scan results are deleted |
 | Never follow links during deletion | `Remove-TreeNoFollow` deletes junctions and symlinks as entries, never their targets. It re-reads attributes before descending, in case a folder was swapped for a link. Cleanup refuses trees with links |
 | Canonical paths and approved roots | `Test-PathUnder` (GetFullPath, prefix plus separator), `Assert-ProjectFolder` (direct child of a configured root, not `.pcc-*`), `Assert-NoReparseAncestors` |
 | Re-check identity right before deletion | Removal renames the folder first: Windows refuses if anything uses it. It then re-hashes every file against the manifest. On any mismatch it renames the folder back and deletes nothing |

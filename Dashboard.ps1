@@ -78,11 +78,10 @@ function Grid-New {
     $g.SelectionMode='FullRowSelect'; $g.BackgroundColor=[Drawing.Color]::White
     $g.BorderStyle='None'; $g.AutoSizeColumnsMode='Fill'; $g.AutoSizeRowsMode='None'
     Set-GridTheme $g
-    # Numeric columns sort as numbers (cells hold invariant-culture strings).
-    $g.Add_SortCompare({ param($sender,$e)
-        $a=0.0; $b=0.0; $inv=[Globalization.CultureInfo]::InvariantCulture; $st=[Globalization.NumberStyles]::Float
-        if([double]::TryParse([string]$e.CellValue1,$st,$inv,[ref]$a) -and [double]::TryParse([string]$e.CellValue2,$st,$inv,[ref]$b)){ $e.SortResult=$a.CompareTo($b); $e.Handled=$true }
-    })
+    # Numeric columns sort as numbers (cells hold invariant-culture strings, or
+    # a numeric Tag behind a friendly label such as "1.2 GB").
+    $g.Add_SortCompare({ param($sender,$e) Compare-GridCells $sender $e })
+    $g.Add_CellPainting({ param($sender,$e) try{ Paint-ShareCell $sender $e }catch{} })
     $g
 }
 # Column header text for people: "ChangeFromBaselineGiB" -> "Change from baseline (GB)".
@@ -192,11 +191,13 @@ $brandTitle=New-Object Windows.Forms.Label; $brandTitle.Text='PC Control Center'
 $brandSub=New-Object Windows.Forms.Label; $brandSub.Text="Version $appVersion"; $brandSub.Name='side'; $brandSub.AutoSize=$true; $brandSub.Location=New-Object Drawing.Point(58,45); $brandSub.Font=New-Object Drawing.Font('Segoe UI',8.5)
 $brand.Controls.AddRange(@($brandIcon,$brandTitle,$brandSub))
 $navList=New-Object Windows.Forms.FlowLayoutPanel; $navList.Dock='Fill'; $navList.FlowDirection='TopDown'; $navList.WrapContents=$false; $navList.Name='sidenav'; $navList.Padding=New-Object Windows.Forms.Padding(12,4,12,4); $navList.AutoScroll=$true
-$sideFoot=New-Object Windows.Forms.Panel; $sideFoot.Dock='Bottom'; $sideFoot.Height=104; $sideFoot.Name='sidefoot'
-$sideDrive=New-Object Windows.Forms.Label; $sideDrive.Name='side'; $sideDrive.Location=New-Object Drawing.Point(20,8); $sideDrive.Size=New-Object Drawing.Size(200,44); $sideDrive.Font=New-Object Drawing.Font('Segoe UI',8.5)
-$themeButton=New-Object Windows.Forms.Button; $themeButton.Location=New-Object Drawing.Point(12,56); $themeButton.Size=New-Object Drawing.Size(212,38); $themeButton.TextAlign='MiddleLeft'; $themeButton.TextImageRelation='ImageBeforeText'; $themeButton.Padding=New-Object Windows.Forms.Padding(10,0,0,0); Set-ButtonRole $themeButton 'nav'
+$sideFoot=New-Object Windows.Forms.Panel; $sideFoot.Dock='Bottom'; $sideFoot.Height=146; $sideFoot.Name='sidefoot'
+$sideDrive=New-Object Windows.Forms.Label; $sideDrive.Name='side'; $sideDrive.Location=New-Object Drawing.Point(20,6); $sideDrive.Size=New-Object Drawing.Size(200,36); $sideDrive.Font=New-Object Drawing.Font('Segoe UI',8.5)
+$advButton=New-Object Windows.Forms.Button; $advButton.Location=New-Object Drawing.Point(12,46); $advButton.Size=New-Object Drawing.Size(212,38); $advButton.TextAlign='MiddleLeft'; $advButton.TextImageRelation='ImageBeforeText'; $advButton.Padding=New-Object Windows.Forms.Padding(10,0,0,0); Set-ButtonRole $advButton 'nav'
+$advButton.Add_Click({ try{ Set-AdvancedMode (-not $script:showAdvanced) }catch{ Alert $_.Exception.Message } })
+$themeButton=New-Object Windows.Forms.Button; $themeButton.Location=New-Object Drawing.Point(12,90); $themeButton.Size=New-Object Drawing.Size(212,38); $themeButton.TextAlign='MiddleLeft'; $themeButton.TextImageRelation='ImageBeforeText'; $themeButton.Padding=New-Object Windows.Forms.Padding(10,0,0,0); Set-ButtonRole $themeButton 'nav'
 $themeButton.Add_Click({ try{ Switch-Theme }catch{ Alert $_.Exception.Message } })
-$sideFoot.Controls.AddRange(@($sideDrive,$themeButton))
+$sideFoot.Controls.AddRange(@($sideDrive,$advButton,$themeButton))
 $sidebar.Controls.Add($navList); $sidebar.Controls.Add($sideFoot); $sidebar.Controls.Add($brand)
 $bottomBar=New-Object Windows.Forms.Panel; $bottomBar.Dock='Bottom'; $bottomBar.Height=42; $bottomBar.Name='surface'; $bottomBar.Padding=New-Object Windows.Forms.Padding(18,7,12,7)
 $busyBar=New-Object Windows.Forms.ProgressBar; $busyBar.Style='Marquee'; $busyBar.MarqueeAnimationSpeed=30; $busyBar.Dock='Left'; $busyBar.Width=120; $busyBar.Visible=$false
@@ -212,11 +213,21 @@ $form.Controls.Add($main); $form.Controls.Add($bottomBar); $form.Controls.Add($s
 $script:pages=New-Object 'System.Collections.Generic.List[object]'
 function Tab-New([string]$name,[string]$title='',[string]$subtitle='',[int]$icon=0xE80F,[string]$nav=''){
     $t=New-Object Windows.Forms.TabPage; $t.Text=$name; $t.Padding=New-Object Windows.Forms.Padding(18,0,18,12); $tabs.TabPages.Add($t)
-    $script:pages.Add([pscustomobject]@{Tab=$t;Title=$(if($title){$title}else{$name});Subtitle=$subtitle;Icon=$icon;NavText=$(if($nav){$nav}else{$name});Nav=$null})
+    $script:pages.Add([pscustomobject]@{Tab=$t;Title=$(if($title){$title}else{$name});Subtitle=$subtitle;Icon=$icon;NavText=$(if($nav){$nav}else{$name});Nav=$null;Advanced=$false})
     $t
 }
 # Grids and other content sit on a rounded card.
+function Align-Toolbar($panel){
+    # Controls in a flow toolbar are top-aligned: give labels, inputs and
+    # drop-downs the margins that centre them against the 36 px buttons.
+    foreach($c in $panel.Controls){
+        if($c -is [Windows.Forms.FlowLayoutPanel]){ Align-Toolbar $c }
+        elseif($c -is [Windows.Forms.ComboBox] -or $c -is [Windows.Forms.TextBox]){ $c.Margin=New-Object Windows.Forms.Padding(4,9,10,4) }
+        elseif($c -is [Windows.Forms.Label] -and $c.Name -ne 'muted' -and $c.Font.Size -ge 10 -and $c.Font.Size -lt 14){ $c.Margin=New-Object Windows.Forms.Padding(8,12,2,4) }
+    }
+}
 function Tab-Layout($tab,$content,$toolbar){
+    Align-Toolbar $toolbar
     $toolbar.Dock='Top'
     if($content -is [Windows.Forms.DataGridView] -or $content -is [Windows.Forms.TextBox]){
         $card=New-Card; $card.Padding=New-Object Windows.Forms.Padding(2,6,2,6); $card.Margin=New-Object Windows.Forms.Padding(0)
@@ -226,16 +237,44 @@ function Tab-Layout($tab,$content,$toolbar){
 }
 # Insert a Top-docked panel directly below a page's toolbar.
 function Add-BelowToolbar($tab,$panel){ $panel.Dock='Top'; $tab.Controls.Add($panel); $tab.Controls.SetChildIndex($panel,1) }
-function Build-Nav([string[]]$order){
-    foreach($name in $order){
+# Entries are page names, or @{Section='Title'; Advanced=$true} headings.
+# Advanced pages (and headings) are hidden until "Show advanced pages" is on.
+$script:showAdvanced=$false; $script:advCheck=$null
+$script:navSections=New-Object 'System.Collections.Generic.List[object]'
+function Build-Nav($order,[string[]]$advancedPages){
+    $sectionAdvanced=$false
+    foreach($entry in $order){
+        if($entry -is [hashtable]){
+            $sectionAdvanced=[bool](Opt $entry 'Advanced')
+            $l=New-Object Windows.Forms.Label; $l.Text=([string]$entry.Section).ToUpperInvariant(); $l.Name='sidesection'; $l.AutoSize=$false; $l.Size=New-Object Drawing.Size(210,24); $l.TextAlign='BottomLeft'
+            $l.Font=New-Object Drawing.Font('Segoe UI Semibold',8); $l.Margin=New-Object Windows.Forms.Padding(0,6,0,0); $l.Padding=New-Object Windows.Forms.Padding(14,0,0,2)
+            $navList.Controls.Add($l); $script:navSections.Add(@{Control=$l;Advanced=$sectionAdvanced})
+            continue
+        }
+        $name=[string]$entry
         $p=$script:pages | Where-Object { $_.Tab.Text -eq $name } | Select-Object -First 1
         if(-not $p){continue}
         $b=New-Object Windows.Forms.Button; $b.Text='  '+$p.NavText; $b.TextAlign='MiddleLeft'; $b.ImageAlign='MiddleLeft'; $b.TextImageRelation='ImageBeforeText'
-        $b.Size=New-Object Drawing.Size(210,42); $b.Margin=New-Object Windows.Forms.Padding(0,1,0,1); $b.Padding=New-Object Windows.Forms.Padding(12,0,0,0); $b.Font=New-Object Drawing.Font('Segoe UI',10.5)
+        $b.Size=New-Object Drawing.Size(210,40); $b.Margin=New-Object Windows.Forms.Padding(0,1,0,1); $b.Padding=New-Object Windows.Forms.Padding(12,0,0,0); $b.Font=New-Object Drawing.Font('Segoe UI',10.5)
         $b.Tag=$p.Tab; Set-ButtonRole $b 'nav'
         $b.Add_Click({param($s,$e) $tabs.SelectedTab=$s.Tag})
-        $p.Nav=$b; $navList.Controls.Add($b)
+        $p.Nav=$b; $p.Advanced=$sectionAdvanced; $navList.Controls.Add($b)
     }
+}
+function Set-AdvancedMode([bool]$on,[bool]$save=$true){
+    $script:showAdvanced=$on
+    $navList.SuspendLayout()
+    try{
+        foreach($p in $script:pages){ if($p.Nav -and $p.Advanced){ $p.Nav.Visible=$on } }
+        foreach($s in $script:navSections){ if($s.Advanced){ $s.Control.Visible=$on } }
+    } finally { $navList.ResumeLayout() }
+    $advButton.Text=if($on){'  Hide advanced pages'}else{'  Show advanced pages'}
+    $old=$advButton.Image; $advButton.Image=New-GlyphBitmap $(if($on){0xE70D}else{0xE713}) $script:T.SidebarInk 18; if($old){$old.Dispose()}
+    # Leave an advanced page that is being hidden (Activity stays reachable from the status bar).
+    $cur=$script:pages | Where-Object { $_.Tab -eq $tabs.SelectedTab } | Select-Object -First 1
+    if(-not $on -and $cur -and $cur.Advanced -and $cur.Tab -ne $activityTab){ $tabs.SelectedTab=$homeTab }
+    if($save){ try{ $s=Get-PccSettings; $s.ShowAdvanced=$on; Save-PccSettings $s }catch{ Set-Status "Setting not saved: $($_.Exception.Message)" 'warn' } }
+    if($script:advCheck){ $script:advCheck.Checked=$on }
 }
 function Update-Nav {
     $cur=$tabs.SelectedTab
@@ -248,23 +287,45 @@ function Update-Nav {
         if($p.Tab -eq $cur){ $pageTitle.Text=$p.Title; $pageSub.Text=$p.Subtitle }
     }
 }
-$tabs.Add_SelectedIndexChanged({ try{ Update-Nav; if($tabs.SelectedTab -eq $projectsTab -or $tabs.SelectedTab -eq $homeTab){ Invalidate-Charts }; if($tabs.SelectedTab -eq $helpTab -and $helpSplit.Width -gt 700 -and $helpSplit.SplitterDistance -lt 300){ $helpSplit.SplitterDistance=320 } }catch{} })
+$tabs.Add_SelectedIndexChanged({ try{ Update-Nav; if($tabs.SelectedTab -eq $softwareTab -and $script:appsDirty){ $form.Cursor=[Windows.Forms.Cursors]::WaitCursor; try{ Refresh-Apps } finally { $form.Cursor=[Windows.Forms.Cursors]::Default } }; if($tabs.SelectedTab -eq $projectsTab -or $tabs.SelectedTab -eq $homeTab){ Invalidate-Charts }; if($tabs.SelectedTab -eq $helpTab -and $helpSplit.Width -gt 700 -and $helpSplit.SplitterDistance -lt 300){ $helpSplit.SplitterDistance=320 } }catch{} })
 [void](Primary (Btn $headerActions 'Refresh' { Refresh-All } $false))
 [void](Btn $headerActions 'Help  (F1)' { Show-ContextHelp } $false)
 
 # ---- Home: the dashboard --------------------------------------------------
 $homeTab=Tab-New 'Home' 'Home' 'Your PC at a glance' 0xE80F
 $homeScroll=New-Object Windows.Forms.Panel; $homeScroll.Dock='Fill'; $homeScroll.AutoScroll=$true
-$homeGrid=New-Object Windows.Forms.TableLayoutPanel; $homeGrid.Dock='Top'; $homeGrid.Height=1000; $homeGrid.ColumnCount=2; $homeGrid.RowCount=4
+$homeGrid=New-Object Windows.Forms.TableLayoutPanel; $homeGrid.Dock='Top'; $homeGrid.Height=1000; $homeGrid.ColumnCount=2; $homeGrid.RowCount=5
 [void]$homeGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',50))); [void]$homeGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',50)))
-# Rows: KPIs, quick actions, charts, space + attention.
-foreach($h in @(140,128,320,340)){ [void]$homeGrid.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',$h))) }
-$homeGrid.Height=940
+# Rows: status banner, KPIs, quick actions, charts, space + attention.
+foreach($h in @(96,140,124,320,340)){ [void]$homeGrid.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',$h))) }
+$homeGrid.Height=1024
+# Status banner: one plain sentence about the PC and the single best next step.
+$heroCard=New-Card; $heroCard.Padding=New-Object Windows.Forms.Padding(20,10,20,10)
+$heroTable=New-Object Windows.Forms.TableLayoutPanel; $heroTable.Dock='Fill'; $heroTable.ColumnCount=3; $heroTable.RowCount=1; $heroTable.Name='cardbody'
+[void]$heroTable.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Absolute',64))); [void]$heroTable.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',100))); [void]$heroTable.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Absolute',240)))
+[void]$heroTable.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent',100)))
+$heroIcon=New-Object Windows.Forms.PictureBox; $heroIcon.Dock='Fill'; $heroIcon.SizeMode='CenterImage'
+$heroText=New-Object Windows.Forms.Panel; $heroText.Dock='Fill'; $heroText.Name='cardbody'; $heroText.Padding=New-Object Windows.Forms.Padding(0,0,0,0)
+$heroTitle=New-Object Windows.Forms.Label; $heroTitle.Dock='Top'; $heroTitle.Height=32; $heroTitle.Font=New-Object Drawing.Font('Segoe UI Semibold',15.5); $heroTitle.TextAlign='BottomLeft'; $heroTitle.AutoEllipsis=$true
+$heroSub=New-Object Windows.Forms.Label; $heroSub.Dock='Fill'; $heroSub.Name='muted'; $heroSub.Font=New-Object Drawing.Font('Segoe UI',10); $heroSub.TextAlign='TopLeft'; $heroSub.AutoEllipsis=$true
+$heroText.Controls.Add($heroSub); $heroText.Controls.Add($heroTitle)
+$heroBtn=New-Object Windows.Forms.Button; $heroBtn.Anchor='Right'; $heroBtn.Size=New-Object Drawing.Size(220,46); $heroBtn.Margin=New-Object Windows.Forms.Padding(0); $heroBtn.Text='Check storage now'; Set-ButtonRole $heroBtn 'primary'; $heroBtn.TextAlign='MiddleCenter'; $heroBtn.Padding=New-Object Windows.Forms.Padding(0)
+$heroBtn.Tag={ Run-Audit $true }
+$heroBtn.Add_Click({param($s,$e) try{ & $s.Tag }catch{ Alert $_.Exception.Message }})
+$script:busyButtons.Add($heroBtn)
+$heroTable.Controls.Add($heroIcon,0,0); $heroTable.Controls.Add($heroText,1,0); $heroTable.Controls.Add($heroBtn,2,0)
+$heroCard.Tag.Body.Controls.Add($heroTable); $homeGrid.Controls.Add($heroCard,0,0); $homeGrid.SetColumnSpan($heroCard,2)
+function Set-Hero([string]$state,[string]$title,[string]$sub,[string]$buttonText,[scriptblock]$action){
+    $col=switch($state){'good'{$script:T.Good}'warn'{$script:T.Warn}'bad'{$script:T.Bad}default{$script:T.Accent}}
+    $glyph=switch($state){'good'{0xE73E}'warn'{0xE7BA}'bad'{0xE783}default{0xE946}}
+    $old=$heroIcon.Image; $heroIcon.Image=New-GlyphBitmap $glyph $col 38; if($old){$old.Dispose()}
+    $heroTitle.Text=$title; $heroSub.Text=$sub; $heroBtn.Text=$buttonText; $heroBtn.Tag=$action
+}
 $kpiRow=New-Object Windows.Forms.TableLayoutPanel; $kpiRow.Dock='Fill'; $kpiRow.ColumnCount=4; $kpiRow.RowCount=1; $kpiRow.Margin=New-Object Windows.Forms.Padding(0)
 foreach($i in 1..4){ [void]$kpiRow.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',25))) }
 $kpiFree=New-Kpi 'Free space on C:' 0xEDA2; $kpiExt=New-Kpi 'External drive' 0xE88E; $kpiProj=New-Kpi 'Projects' 0xE8B7; $kpiCheck=New-Kpi 'Last storage check' 0xE81C
 $kpiRow.Controls.Add($kpiFree,0,0); $kpiRow.Controls.Add($kpiExt,1,0); $kpiRow.Controls.Add($kpiProj,2,0); $kpiRow.Controls.Add($kpiCheck,3,0)
-$homeGrid.Controls.Add($kpiRow,0,0); $homeGrid.SetColumnSpan($kpiRow,2)
+$homeGrid.Controls.Add($kpiRow,0,1); $homeGrid.SetColumnSpan($kpiRow,2)
 $drivesCard=New-Card 'Drives' 'Live usage of your internal SSD and external drive'
 $donutChart=New-Chart { param($g,$w,$h,$data)
     if($null -eq $data){return}
@@ -278,19 +339,19 @@ $donutChart=New-Chart { param($g,$w,$h,$data)
         $i++
     }
 }
-$drivesCard.Tag.Body.Controls.Add($donutChart); $homeGrid.Controls.Add($drivesCard,0,2)
+$drivesCard.Tag.Body.Controls.Add($donutChart); $homeGrid.Controls.Add($drivesCard,0,3)
 $historyCard=New-Card 'Used space over time' 'From your storage checks (GB used)'
 $lineChart=New-Chart { param($g,$w,$h,$data) if($data){ Draw-LineChart $g $w $h $data } }
-$historyCard.Tag.Body.Controls.Add($lineChart); $homeGrid.Controls.Add($historyCard,1,2)
+$historyCard.Tag.Body.Controls.Add($lineChart); $homeGrid.Controls.Add($historyCard,1,3)
 $spaceCard=New-Card 'What uses space on C:' 'Largest top-level folders in your latest storage check'
 $barsChart=New-Chart { param($g,$w,$h,$data) if($data){ Draw-HBars $g $w $h $data } }
-$spaceCard.Tag.Body.Controls.Add($barsChart); $homeGrid.Controls.Add($spaceCard,0,3)
+$spaceCard.Tag.Body.Controls.Add($barsChart); $homeGrid.Controls.Add($spaceCard,0,4)
 $attentionCard=New-Card 'Needs your attention' 'Things worth a look, with a shortcut to each'
 $attention=New-Object Windows.Forms.FlowLayoutPanel; $attention.Dock='Fill'; $attention.FlowDirection='TopDown'; $attention.WrapContents=$false; $attention.AutoScroll=$true
-$attentionCard.Tag.Body.Controls.Add($attention); $homeGrid.Controls.Add($attentionCard,1,3)
+$attentionCard.Tag.Body.Controls.Add($attention); $homeGrid.Controls.Add($attentionCard,1,4)
 $actionsCard=New-Card 'What would you like to do?'
 $actionTiles=New-Object Windows.Forms.FlowLayoutPanel; $actionTiles.Dock='Fill'; $actionTiles.WrapContents=$true
-$actionsCard.Tag.Body.Controls.Add($actionTiles); $homeGrid.Controls.Add($actionsCard,0,1); $homeGrid.SetColumnSpan($actionsCard,2)
+$actionsCard.Tag.Body.Controls.Add($actionTiles); $homeGrid.Controls.Add($actionsCard,0,2); $homeGrid.SetColumnSpan($actionsCard,2)
 function Add-ActionTile([string]$text,[int]$icon,[scriptblock]$action,[string]$role='tile',[bool]$lock=$true){
     $b=New-Object Windows.Forms.Button; $b.Text='  '+$text; $b.Size=New-Object Drawing.Size(226,62); $b.Margin=New-Object Windows.Forms.Padding(0,0,12,10)
     $b.TextAlign='MiddleLeft'; $b.ImageAlign='MiddleLeft'; $b.TextImageRelation='ImageBeforeText'; $b.Padding=New-Object Windows.Forms.Padding(12,0,0,0)
@@ -299,80 +360,164 @@ function Add-ActionTile([string]$text,[int]$icon,[scriptblock]$action,[string]$r
     $actionTiles.Controls.Add($b); if($lock){$script:busyButtons.Add($b)}
 }
 Add-ActionTile 'Check storage now' 0xE721 { Run-Audit $true } 'primary'
-Add-ActionTile 'Free up space' 0xEA99 { $tabs.SelectedTab=$cleanupTab } 'tile' $false
+Add-ActionTile 'Clean up junk files' 0xEA99 { Start-JunkPreview } 'tile'
+Add-ActionTile 'See what uses space' 0xEDA2 { $tabs.SelectedTab=$reportsTab } 'tile' $false
 Add-ActionTile 'Manage projects' 0xE8B7 { $tabs.SelectedTab=$projectsTab } 'tile' $false
 Add-ActionTile 'Install or remove apps' 0xE71D { $tabs.SelectedTab=$softwareTab } 'tile' $false
-Add-ActionTile 'Read the handbook' 0xE897 { Show-Help 'Help' } 'tile' $false
 $homeScroll.Controls.Add($homeGrid)
 $homeTab.Controls.Add($homeScroll)
 $homeScroll.Add_Resize({ param($s,$e) $homeGrid.Width=$s.ClientSize.Width })
 # Five action tiles share the row width.
 $actionTiles.Add_Resize({ param($s,$e) $w=[Math]::Max(160,[int][Math]::Floor(($s.ClientSize.Width-5*12-6)/5)); foreach($b in $s.Controls){ $b.Width=$w } })
-# Audit history and detailed views
-$reportsTab=Tab-New 'Storage & reports' 'Storage' 'Explore what uses space, from any storage check' 0xEDA2 'Storage'; $reportsBar=Panel-Flow
-$reportsBar.Controls.Add((Text-Label 'Storage check'))
-$reportPick=New-Object Windows.Forms.ComboBox; $reportPick.DropDownStyle='DropDownList'; $reportPick.Width=385; $reportsBar.Controls.Add($reportPick)
-$reportGrid=Grid-New
+# Storage: browse folders by size, plus the detailed views of any storage check.
+$reportsTab=Tab-New 'Storage & reports' 'Storage' 'See which folders use your disk space. Double-click a folder to look inside.' 0xEDA2 'Storage'; $reportsBar=Panel-Flow
 [void](Primary (Btn $reportsBar 'Check storage now' { Run-Audit $true }))
-[void](Btn $reportsBar 'Full check (C: + D:)' { Run-Audit })
-[void](Btn $reportsBar 'Open HTML' { if($script:selectedAudit){Open-Local (Join-Path $script:selectedAudit 'Report.html')}else{throw 'No completed audit.'} } $false)
-[void](Btn $reportsBar 'Open report folder' { if($script:selectedAudit){Open-Local $script:selectedAudit}else{throw 'No completed audit.'} } $false)
-$viewBar=Panel-Flow; $viewBar.Controls.Add((Text-Label 'View'))
+[void](Btn $reportsBar 'Full check (all drives)' { Run-Audit })
+$reportsBar.Controls.Add((Text-Label 'Results from'))
+$reportPick=New-Object Windows.Forms.ComboBox; $reportPick.DropDownStyle='DropDownList'; $reportPick.Width=330; $reportsBar.Controls.Add($reportPick)
+$reportGrid=Grid-New
+[void](Btn $reportsBar 'Open report' { if($script:selectedAudit){Open-Local (Join-Path $script:selectedAudit 'Report.html')}else{throw 'No storage check yet. Click Check storage now.'} } $false)
+$viewBar=Panel-Flow; $viewBar.Controls.Add((Text-Label 'Show'))
 $viewPick=New-Object Windows.Forms.ComboBox; $viewPick.DropDownStyle='DropDownList'; $viewPick.Width=190
-[void]$viewPick.Items.AddRange([object[]]@('Largest folders','Largest files','Cache locations','Folder changes','Application changes','Installed applications','Scan issues','Drive history'))
-$viewBar.Controls.Add($viewPick); $viewBar.Controls.Add((Text-Label 'Filter'))
-$filter=Box-Input $viewBar 240
+[void]$viewPick.Items.AddRange([object[]]@('Browse folders','Largest folders','Largest files','Cache locations','Folder changes','Application changes','Installed applications','Scan issues','Drive history'))
+$viewBar.Controls.Add($viewPick)
+$browseUp=Btn $viewBar 'Up' { Browse-Up } $false; $browseUp.MinimumSize=New-Object Drawing.Size(70,36)
+$browseOpen=Btn $viewBar 'Open in Explorer' { Browse-OpenSelected } $false
+$viewBar.Controls.Add((Text-Label 'Filter'))
+$filter=Box-Input $viewBar 200
 $viewInfo=Text-Label '' 9; $viewBar.Controls.Add($viewInfo)
-$reportBars=Panel-Flow 'TopDown'; $reportBars.WrapContents=$false; $reportBars.Controls.Add($reportsBar); $reportBars.Controls.Add($viewBar)
+$browseCrumb=New-Object Windows.Forms.Label; $browseCrumb.Dock='Top'; $browseCrumb.Height=30; $browseCrumb.Font=New-Object Drawing.Font('Segoe UI Semibold',11); $browseCrumb.Padding=New-Object Windows.Forms.Padding(12,4,0,0); $browseCrumb.AutoEllipsis=$true
+$reportBars=Panel-Flow 'TopDown'; $reportBars.WrapContents=$false; $reportBars.Controls.Add($reportsBar); $reportBars.Controls.Add($viewBar); $reportBars.Controls.Add($browseCrumb)
 Tab-Layout $reportsTab $reportGrid $reportBars
+$script:browsePath=''
+$script:folderIndexCache=@{}
+# Folder index of one storage check (Folders.csv), cached; two checks at most.
+function Get-FolderIndexFor([string]$auditFolder){
+    if(-not $script:folderIndexCache.ContainsKey($auditFolder)){
+        if($script:folderIndexCache.Count -ge 2){ $script:folderIndexCache=@{} }
+        $script:folderIndexCache[$auditFolder]=Read-FolderIndex (Join-Path $auditFolder 'Folders.csv')
+    }
+    $script:folderIndexCache[$auditFolder]
+}
+function Browse-To([string]$path){ $script:browsePath=$path; Show-Browse }
+function Browse-Up {
+    if([string]$viewPick.SelectedItem -ne 'Browse folders'){return}
+    $cur=$script:browsePath
+    if($cur -eq ''){return}
+    $parent=Get-ParentPath $cur
+    if($parent -eq '' -and $script:selectedAudit -and @((Get-FolderIndexFor $script:selectedAudit).Roots).Count -le 1){ return }
+    Browse-To $parent
+}
+function Browse-OpenSelected {
+    $path=$script:browsePath
+    if($reportGrid.SelectedRows.Count -eq 1 -and $reportGrid.Columns.Contains('Path')){ $p=[string]$reportGrid.SelectedRows[0].Cells['Path'].Value; if($p){$path=$p} }
+    if(-not $path){ throw 'Select a folder first.' }
+    Open-Local $path
+}
+function Show-Browse {
+    $columns=@('Name','Size','Share','Path')
+    if(-not $script:selectedAudit){ Fill-Grid $reportGrid @() $columns; $browseCrumb.Text='No storage check yet'; $viewInfo.Text='Click Check storage now to see where your space goes.'; return }
+    $idx=Get-FolderIndexFor $script:selectedAudit
+    $cur=$script:browsePath
+    if($cur -ne '' -and -not $idx.Size.ContainsKey($cur.ToLowerInvariant())){ $cur='' }
+    if($cur -eq '' -and @($idx.Roots).Count -eq 1){ $cur=@($idx.Roots)[0].Path }
+    $script:browsePath=$cur
+    $items=New-Object 'System.Collections.Generic.List[object]'
+    $own=[long]0
+    if($cur -eq ''){
+        $total=[long]0; foreach($r in @($idx.Roots)){ $total+=[long]$r.Bytes }
+        foreach($r in @($idx.Roots)){ $items.Add([pscustomobject]@{Name=$r.Path;Bytes=[long]$r.Bytes;Path=$r.Path}) }
+    } else {
+        $key=$cur.ToLowerInvariant(); $total=[long]$idx.Size[$key]
+        $kids=@(); if($idx.Children.ContainsKey($key)){ $kids=$idx.Children[$key].ToArray() }
+        $sum=[long]0; foreach($k in $kids){ $sum+=[long]$k.Bytes; $items.Add([pscustomobject]@{Name=$k.Name;Bytes=[long]$k.Bytes;Path=$k.Path}) }
+        $own=$total-$sum
+    }
+    $list=@($items.ToArray() | Sort-Object { $_.Bytes } -Descending)
+    $term=$filter.Text.Trim()
+    if($term){ $list=@($list | Where-Object { $_.Name.IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -ge 0 }) }
+    $shown=@($list | Select-Object -First 500)
+    $rows=New-Object 'System.Collections.Generic.List[object]'
+    $inv=[Globalization.CultureInfo]::InvariantCulture
+    foreach($i in $shown){ $pct=if($total -gt 0){100.0*$i.Bytes/$total}else{0.0}; $rows.Add([pscustomobject]@{Name=$i.Name;Size=$(if($i.Bytes -le 0){'0 KB'}else{Format-Size $i.Bytes});Share=([string]::Format($inv,'{0:0.0}',$pct));Path=$i.Path}) }
+    $addOwn=($cur -ne '' -and $own -ge 1MB -and -not $term)
+    if($addOwn){ $pct=if($total -gt 0){100.0*$own/$total}else{0.0}; $rows.Add([pscustomobject]@{Name='(files directly in this folder)';Size=(Format-Size $own);Share=([string]::Format($inv,'{0:0.0}',$pct));Path=''}) }
+    Fill-Grid $reportGrid $rows.ToArray() $columns 600
+    for($n=0;$n -lt $shown.Count;$n++){ $reportGrid.Rows[$n].Cells['Size'].Tag=[double]$shown[$n].Bytes }
+    if($addOwn){ $last=$reportGrid.Rows[$rows.Count-1]; $last.Cells['Size'].Tag=[double]$own; $last.DefaultCellStyle.ForeColor=$script:T.Muted }
+    $reportGrid.Columns['Path'].Visible=$false
+    $reportGrid.Columns['Name'].FillWeight=300; $reportGrid.Columns['Size'].FillWeight=90; $reportGrid.Columns['Share'].FillWeight=260
+    $browseCrumb.Text=if($cur){"$cur   -   $(Format-Size $total)"}else{'All drives'}
+    $viewInfo.Text=if($list.Count){"$($list.Count) item(s), largest first. Double-click a folder to open it."}elseif($cur -ne '' -and -not $term){'No subfolders here. Use Open in Explorer to see the files.'}else{'Nothing matches.'}
+}
+$reportGrid.Add_CellDoubleClick({ param($s,$e)
+    try{
+        if($e.RowIndex -lt 0 -or [string]$viewPick.SelectedItem -ne 'Browse folders'){return}
+        $p=[string]$reportGrid.Rows[$e.RowIndex].Cells['Path'].Value
+        if($p){
+            $idx=Get-FolderIndexFor $script:selectedAudit
+            if($idx.Children.ContainsKey($p.ToLowerInvariant())){ Browse-To $p } else { Set-Status 'That folder has no subfolders. Use Open in Explorer to see its files.' }
+        }
+    }catch{ Set-Status $_.Exception.Message 'warn' }
+})
 # History and arbitrary snapshot comparison (read-only except optional labels).
-$historyTab=Tab-New 'Audit history' 'History' 'Compare storage checks to see what changed' 0xE81C 'History'
+$historyTab=Tab-New 'Audit history' 'History' 'Compare two storage checks to see what changed in between' 0xE81C 'History'
 $historyBar=Panel-Flow 'TopDown'; $historyBar.WrapContents=$false
 $compareRow=Panel-Flow; $historyBar.Controls.Add($compareRow)
-$compareRow.Controls.Add((Text-Label 'From'))
-$compareFrom=New-Object Windows.Forms.ComboBox; $compareFrom.DropDownStyle='DropDownList'; $compareFrom.Width=370; $compareRow.Controls.Add($compareFrom)
-$compareRow.Controls.Add((Text-Label 'To'))
-$compareTo=New-Object Windows.Forms.ComboBox; $compareTo.DropDownStyle='DropDownList'; $compareTo.Width=370; $compareRow.Controls.Add($compareTo)
+$compareRow.Controls.Add((Text-Label 'Earlier check'))
+$compareFrom=New-Object Windows.Forms.ComboBox; $compareFrom.DropDownStyle='DropDownList'; $compareFrom.Width=360; $compareRow.Controls.Add($compareFrom)
+$compareRow.Controls.Add((Text-Label 'Later check'))
+$compareTo=New-Object Windows.Forms.ComboBox; $compareTo.DropDownStyle='DropDownList'; $compareTo.Width=360; $compareRow.Controls.Add($compareTo)
 $compareActions=Panel-Flow; $historyBar.Controls.Add($compareActions)
-[void](Btn $compareActions 'Baseline to latest' { Select-Comparison $true; Compare-Audits 'Drives' } $false)
-[void](Primary (Btn $compareActions 'Previous to latest' { Select-Comparison $false; Compare-Audits 'Drives' } $false))
+[void](Primary (Btn $compareActions 'Last two checks' { Select-Comparison $false; Compare-Audits 'Drives' } $false))
+[void](Btn $compareActions 'First vs latest' { Select-Comparison $true; Compare-Audits 'Drives' } $false)
 [void](Btn $compareActions 'Compare drives' { Compare-Audits 'Drives' } $false)
 [void](Btn $compareActions 'Compare folders' { Compare-Audits 'Folders' } $false)
 [void](Btn $compareActions 'Compare apps' { Compare-Audits 'Apps' } $false)
-[void](Btn $compareActions 'All audit runs' { Show-AuditRuns } $false)
+[void](Btn $compareActions 'List all checks' { Show-AuditRuns } $false)
 $nameRow=Panel-Flow; $historyBar.Controls.Add($nameRow)
-$nameRow.Controls.Add((Text-Label 'Label for To snapshot'))
+$nameRow.Controls.Add((Text-Label 'Name for the later check'))
 $auditNameInput=Box-Input $nameRow 290
-[void](Btn $nameRow 'Save label' { Save-AuditLabel } $false)
-[void](Btn $nameRow 'Clear label' { $auditNameInput.Text=''; Save-AuditLabel } $false)
-$historyInfo=Text-Label 'Choose two completed audits to compare.' 10; $historyBar.Controls.Add($historyInfo)
+[void](Btn $nameRow 'Save name' { Save-AuditLabel } $false)
+[void](Btn $nameRow 'Clear name' { $auditNameInput.Text=''; Save-AuditLabel } $false)
+$historyInfo=Text-Label 'Pick two storage checks and click a Compare button.' 10; $historyBar.Controls.Add($historyInfo)
 $historyGrid=Grid-New; Tab-Layout $historyTab $historyGrid $historyBar
 # Software
-$softwareTab=Tab-New 'Software' 'Apps' 'Install and remove apps with before/after tracking' 0xE71D 'Apps'; $softwareBar=Panel-Flow 'TopDown'; $softwareBar.WrapContents=$false
-$softwareRow=Panel-Flow; $softwareBar.Controls.Add($softwareRow); $softwareRow.Controls.Add((Text-Label 'Package ID'))
-$package=New-Object Windows.Forms.ComboBox; $package.Width=260; $package.DropDownStyle='DropDown'
+$softwareTab=Tab-New 'Software' 'Apps' 'Install or remove programs. Every change is recorded so you can see what it did.' 0xE71D 'Apps'; $softwareBar=Panel-Flow 'TopDown'; $softwareBar.WrapContents=$false
+$softwareRow=Panel-Flow; $softwareBar.Controls.Add($softwareRow); $softwareRow.Controls.Add((Text-Label 'App name or ID'))
+$package=New-Object Windows.Forms.ComboBox; $package.Width=280; $package.DropDownStyle='DropDown'
 [void]$package.Items.AddRange([object[]]@('Git.Git','Microsoft.VisualStudioCode','astral-sh.uv','OpenJS.NodeJS.LTS','GitHub.cli','Microsoft.PowerShell','7zip.7zip','Valve.Steam','Unity.UnityHub','Docker.DockerDesktop'))
 $softwareRow.Controls.Add($package)
-[void](Btn $softwareRow 'Package details' { Package-Details })
+[void](Btn $softwareRow 'Search' { Package-Search })
+[void](Btn $softwareRow 'Details' { Package-Details })
 [void](Primary (Btn $softwareRow 'Install' { Package-Action 'install' }))
 [void](Btn $softwareRow 'Uninstall' { Package-Action 'uninstall' })
-$locRow=Panel-Flow; $softwareBar.Controls.Add($locRow); $locRow.Controls.Add((Text-Label 'Optional install folder'))
+$locRow=Panel-Flow; $softwareBar.Controls.Add($locRow); $locRow.Controls.Add((Text-Label 'Install folder (optional)'))
 $location=Box-Input $locRow 300
 [void](Btn $locRow 'Browse' { $d=New-Object Windows.Forms.FolderBrowserDialog; if($d.ShowDialog() -eq 'OK'){$location.Text=$d.SelectedPath};$d.Dispose() } $false)
-[void](Btn $locRow 'Installed inventory' { Refresh-Apps } $false)
-[void](Btn $locRow 'Winget list' { Start-Task 'Winget list' '& winget.exe list --disable-interactivity; if($LASTEXITCODE -ne 0){throw "Winget list failed: $LASTEXITCODE"}' })
 [void](Btn $locRow 'Install history' { Open-Local (Join-Path $root 'Logs\Installations') } $false)
-$softwareBar.Controls.Add((Text-Label 'Installers may ignore the preferred path. Winget may require an interactive agreement or elevation. No agreements are accepted silently.' 9))
+$appRow=Panel-Flow; $softwareBar.Controls.Add($appRow)
+$appRow.Controls.Add((Text-Label 'Installed on this PC' 11 $true))
+$appRow.Controls.Add((Text-Label 'Filter'))
+$appFilter=Box-Input $appRow 220
+$appSystem=New-Object Windows.Forms.CheckBox; $appSystem.Text='Include Windows built-in apps'; $appSystem.AutoSize=$true; $appSystem.Margin=New-Object Windows.Forms.Padding(10,12,4,4); $appRow.Controls.Add($appSystem)
+$appInfo=Text-Label '' 9; $appRow.Controls.Add($appInfo)
+$softwareBar.Controls.Add((Text-Label 'Tip: type part of an app name and click Search to find its ID. Installers may ignore the install folder. Nothing is accepted silently: a window may ask you to agree or confirm.' 9))
 $softwareGrid=Grid-New; Tab-Layout $softwareTab $softwareGrid $softwareBar
 # Cleanup
-$cleanupTab=Tab-New 'Cleanup' 'Clean up' 'Safely remove dependency folders that can be rebuilt from lockfiles' 0xEA99 'Clean up'; $cleanupBar=Panel-Flow 'TopDown'; $cleanupBar.WrapContents=$false
+$cleanupTab=Tab-New 'Cleanup' 'Clean up' 'Free up space safely. Nothing is deleted until you confirm.' 0xEA99 'Clean up'; $cleanupBar=Panel-Flow 'TopDown'; $cleanupBar.WrapContents=$false
+$junkRow=Panel-Flow; $cleanupBar.Controls.Add($junkRow)
+$junkRow.Controls.Add((Text-Label 'Everyday junk' 11 $true))
+[void](Primary (Btn $junkRow 'Find junk files' { Start-JunkPreview }))
+$junkRow.Controls.Add((Text-Label 'Temporary files older than 2 days, and the Recycle Bin. You see the sizes first.' 9))
 $cleanRow=Panel-Flow; $cleanupBar.Controls.Add($cleanRow)
-[void](Btn $cleanRow 'Refresh candidates' { Refresh-Cleanup } $false)
-[void](Primary (Btn $cleanRow 'Preview selected' { Cleanup-Action $false }))
+$cleanRow.Controls.Add((Text-Label 'Project folders that can be rebuilt' 11 $true))
+[void](Btn $cleanRow 'Refresh list' { Refresh-Cleanup } $false)
+[void](Btn $cleanRow 'Preview selected' { Cleanup-Action $false })
 $cleanDelete=Btn $cleanRow 'Delete selected' { Cleanup-Action $true }; Set-ButtonRole $cleanDelete 'danger'
 [void](Btn $cleanRow 'Open selected folder' { Open-Local (Selected-Candidate) } $false)
-[void](Btn $cleanRow 'Cleanup history' { Open-Local (Join-Path $root 'Logs\Cleanup') } $false)
-$cleanupBar.Controls.Add((Text-Label 'From the latest completed audit only. Preview first. Deletion is permanent; close related apps and back up custom data. Links and unsafe trees are refused.' 9))
+[void](Btn $cleanRow 'History' { Open-Local (Join-Path $root 'Logs\Cleanup') } $false)
+$cleanupBar.Controls.Add((Text-Label 'These are node_modules, .venv and Unity Library folders found by your latest storage check. Select one, click Preview, then Delete. Deleting is permanent: close the related programs first.' 9))
 $cleanupGrid=Grid-New; Tab-Layout $cleanupTab $cleanupGrid $cleanupBar
 # Summary: how much could be freed, largest candidates as bars.
 $cleanSummary=New-Object Windows.Forms.TableLayoutPanel; $cleanSummary.Height=210; $cleanSummary.ColumnCount=2; $cleanSummary.Margin=New-Object Windows.Forms.Padding(0)
@@ -397,15 +542,17 @@ $configRow2=Panel-Flow; $configBar.Controls.Add($configRow2)
 $configBar.Controls.Add((Text-Label 'Expected vs persistent user environment variables. Restore configured paths only when needed. It backs up values and does not migrate files.' 9))
 $configGrid=Grid-New; Tab-Layout $configTab $configGrid $configBar
 # Projects and tool inventory
-$projectsTab=Tab-New 'Projects' 'Projects' 'Your code projects: size, Git status, archive and restore' 0xE8B7 'Projects'; $projectsBar=Panel-Flow 'TopDown'; $projectsBar.WrapContents=$false
+$projectsTab=Tab-New 'Projects' 'Projects' 'Your code projects: size and Git status. Move old ones to the external drive to free space.' 0xE8B7 'Projects'; $projectsBar=Panel-Flow 'TopDown'; $projectsBar.WrapContents=$false
 $projectRow=Panel-Flow; $projectsBar.Controls.Add($projectRow)
 [void](Primary (Btn $projectRow 'Scan projects' { Scan-Projects }))
+[void](Btn $projectRow 'New local folder' { New-ProjectFolder })
+$projectRow.Controls.Add((Text-Label 'Selected project:' 10 $true))
 [void](Btn $projectRow 'Open folder' { Open-Local (Selected-Project).Path } $false)
 [void](Btn $projectRow 'Open in VS Code' { Open-ProjectCode } $false)
-[void](Btn $projectRow 'Project details' { Show-ProjectDetails } $false)
-[void](Btn $projectRow 'New local folder' { New-ProjectFolder })
+[void](Btn $projectRow 'Details' { Show-ProjectDetails } $false)
 [void](Btn $projectRow 'Restore dependencies' { Restore-ProjectDependencies })
 $projectRow2=Panel-Flow; $projectsBar.Controls.Add($projectRow2)
+$projectRow2.Controls.Add((Text-Label 'External drive:' 10 $true))
 [void](Btn $projectRow2 'Archive to external drive...' { Start-ArchivePreflight })
 [void](Btn $projectRow2 'Remove local copy...' { Start-RemoveSource })
 [void](Btn $projectRow2 'Copy / restore to C:...' { Start-ProjectRestore })
@@ -500,23 +647,41 @@ $extButtons=Panel-Flow; $extButtons.Dock='Top'; $extButtons.Padding=New-Object W
 [void](Primary (Btn $extButtons 'Register connected drive' { Register-ExternalDrive } $false))
 [void](Btn $extButtons 'Open archive folder' { Open-Local (Get-PccSettings).ArchiveRoot } $false)
 $extCard.Tag.Body.Controls.Add($extButtons); $extCard.Tag.Body.Controls.Add($extInfo)
+$advCard=New-SettingsCard 'Advanced pages' 'History, Developer, Dev tools, System and Activity are for power users. They stay hidden until you switch them on.' 130
+$script:advCheck=New-Object Windows.Forms.CheckBox; $script:advCheck.Text='Show advanced pages in the sidebar'; $script:advCheck.AutoSize=$true; $script:advCheck.Dock='Top'; $script:advCheck.Padding=New-Object Windows.Forms.Padding(2,6,0,0)
+$script:advCheck.Add_Click({ try{ Set-AdvancedMode $script:advCheck.Checked }catch{ Alert $_.Exception.Message } })
+$advCard.Tag.Body.Controls.Add($script:advCheck)
 $lookCard=New-SettingsCard 'Appearance' 'Choose a light or dark look. Saved for next time.' 130
 $lookButtons=Panel-Flow; $lookButtons.Dock='Top'; $lookButtons.Padding=New-Object Windows.Forms.Padding(0)
 $lightBtn=Btn $lookButtons 'Light' { Switch-Theme 'Light' } $false; $darkBtn=Btn $lookButtons 'Dark' { Switch-Theme 'Dark' } $false
 $lookCard.Tag.Body.Controls.Add($lookButtons)
-$maintCard=New-SettingsCard 'Maintenance' 'Shortcuts, history import and a self-test of this application.' 150
+$maintCard=New-SettingsCard 'Maintenance' 'Shortcuts, old storage checks, history import and a self-test of this application.' 190
 $maintButtons=Panel-Flow; $maintButtons.Dock='Top'; $maintButtons.Padding=New-Object Windows.Forms.Padding(0)
 [void](Btn $maintButtons 'Create desktop shortcut' { New-Shortcut } $false)
 [void](Btn $maintButtons 'Import old D: history' { Start-Task 'Import previous history' ('& '+(Quote-PS (Join-Path $PSScriptRoot 'Import-History.ps1'))) })
 [void](Btn $maintButtons 'Run self-test' { Start-SelfTest })
 [void](Btn $maintButtons 'Open logs' { Open-Local (Join-Path $root 'Logs') } $false)
 [void](Btn $maintButtons 'Open configuration' { Open-Local (Join-Path $root 'Configuration') } $false)
+[void](Btn $maintButtons 'Tidy old storage checks' { Tidy-OldAudits })
 $maintCard.Tag.Body.Controls.Add($maintButtons)
 $aboutCard=New-SettingsCard 'About' '' 150
 $aboutText=New-Object Windows.Forms.Label; $aboutText.Dock='Fill'; $aboutText.Name='muted'
-$aboutText.Text="PC Control Center $appVersion. Runs locally: no service, no network listener, no automatic deletion.`r`nApplication: $PSScriptRoot`r`nData: $root (Logs, Archives, Configuration)`r`nThe previous version 1.2.0 remains available in PC-Control-Center-v1.2.0."
+$aboutText.Text="PC Control Center $appVersion. Runs locally: no service, no network listener, and nothing is ever deleted without your confirmation.`r`nApplication: $PSScriptRoot`r`nData: $root (Logs, Archives, Configuration)`r`nThe previous version 1.2.0 remains available in PC-Control-Center-v1.2.0."
 $aboutCard.Tag.Body.Controls.Add($aboutText)
 $settingsTab.Controls.Add($settingsFlow)
+# Keep the newest 10 storage checks, the first (baseline) and any you named; remove the rest after confirmation.
+function Tidy-OldAudits {
+    Require-Drive
+    $auditRoot=Join-Path $root 'Logs\Audits'
+    Read-AuditNames
+    $plan=@(Get-AuditPrunePlan $auditRoot 10 @($script:auditNames.Keys))
+    if(-not $plan.Count){ Alert "Nothing to tidy.`r`n`r`nYour 10 newest storage checks, the very first one and any you gave a name are always kept."; return }
+    $bytes=[long]0; foreach($p in $plan){ $bytes+=[long]$p.Bytes }
+    if(-not (Ask "Remove $($plan.Count) old storage check(s) and free about $(Format-Size $bytes)?`r`n`r`nKept: your 10 newest checks, the very first one and any you gave a name. Only the stored scan results are removed; no files on your PC are touched.")){ return }
+    $r=Remove-AuditRuns $plan $auditRoot
+    Refresh-All
+    Alert "Removed $($r.Removed) old storage check(s), freed about $(Format-Size $r.Bytes)."
+}
 function Start-SelfTest {
     $runner=Join-Path $PSScriptRoot 'Tests\Run-Tests.ps1'
     if(-not (Test-Path -LiteralPath $runner)){throw 'Tests are not included in this installation.'}
@@ -538,6 +703,7 @@ function Apply-AppTheme {
         Apply-Theme $form
         foreach($b in $actionTiles.Controls){ $ic=if($b.Name -eq 'primary'){$script:T.AccentInk}else{$script:T.Accent}; $old=$b.Image; $b.Image=New-GlyphBitmap ([int]$b.Tag.Icon) $ic 22; if($old){$old.Dispose()} }
         $old=$brandIcon.Image; $brandIcon.Image=New-GlyphBitmap 0xE7F4 $script:T.SidebarAccent 28; if($old){$old.Dispose()}
+        Set-AdvancedMode $script:showAdvanced $false
         $themeButton.Text=if($script:ThemeName -eq 'Dark'){'  Light mode'}else{'  Dark mode'}
         $old=$themeButton.Image; $themeButton.Image=New-GlyphBitmap $(if($script:ThemeName -eq 'Dark'){0xE706}else{0xE708}) $script:T.SidebarInk 18; if($old){$old.Dispose()}
         Set-ButtonRole $lightBtn $(if($script:ThemeName -eq 'Light'){'primary'}else{'secondary'}); Set-ButtonRole $darkBtn $(if($script:ThemeName -eq 'Dark'){'primary'}else{'secondary'})
@@ -557,15 +723,7 @@ function Get-AuditRuns {
     $path=Join-Path $root 'Logs\Audits'
     if(Test-Path -LiteralPath $path){Get-ChildItem -LiteralPath $path -Directory -Filter 'Audit-*' | Sort-Object Name -Descending}
 }
-function Test-CompletedAudit($report) {
-    foreach($name in @('Complete.json','Drives.json','Apps.json','Folders.csv','Report.html')){
-        if(-not (Test-Path -LiteralPath (Join-Path $report.FullName $name) -PathType Leaf)){return $false}
-    }
-    try {
-        $meta=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $report.FullName 'Complete.json') -Raw)
-        return ($null -ne $meta -and $null -ne $meta.PSObject.Properties['Completed'] -and -not [string]::IsNullOrWhiteSpace([string]$meta.Completed))
-    } catch { return $false }
-}
+function Test-CompletedAudit($report) { Test-AuditRunComplete $report.FullName }
 function Get-CompletedAudits { Get-AuditRuns | Where-Object { Test-CompletedAudit $_ } }
 function Get-AuditDate($report) {
     if($report.Name -match '^Audit-(\d{8}-\d{6})-'){
@@ -594,11 +752,11 @@ function Get-AuditDisplay($report) {
 }
 function Open-Latest {
     $latest=Get-CompletedAudits | Select-Object -First 1
-    if(-not $latest){throw 'Run an audit first.'}
+    if(-not $latest){throw 'Run a storage check first (click Check storage now).'}
     Open-Local (Join-Path $latest.FullName 'Report.html')
 }
 function Select-Comparison([bool]$baseline) {
-    if($script:reports.Count -lt 2){throw 'At least two completed audits are required.'}
+    if($script:reports.Count -lt 2){throw 'You need at least two storage checks to compare. Run another check first.'}
     $compareFrom.SelectedIndex=$(if($baseline){$script:reports.Count-1}else{1})
     $compareTo.SelectedIndex=0
 }
@@ -635,7 +793,7 @@ function Update-AuditNameInput {
 }
 function Save-AuditLabel {
     Require-Drive
-    if($compareTo.SelectedIndex -lt 0){throw 'Select a completed To snapshot first.'}
+    if($compareTo.SelectedIndex -lt 0){throw 'Pick a storage check under "Later check" first.'}
     $name=$script:reports[$compareTo.SelectedIndex].Name
     $label=$auditNameInput.Text.Trim()
     if($label.Length -gt 80 -or $label -match '[\r\n\t]'){throw 'Use a single-line label of up to 80 characters.'}
@@ -647,7 +805,7 @@ function Save-AuditLabel {
     if(Test-Path -LiteralPath $p){[IO.File]::Replace($tmp,$p,($p+'.bak.'+[guid]::NewGuid().ToString('N')))}else{[IO.File]::Move($tmp,$p)}
     Refresh-Reports
     for($i=0;$i -lt $script:reports.Count;$i++){if($script:reports[$i].Name -eq $name){$compareTo.SelectedIndex=$i;break}}
-    $status.Text='Snapshot label saved. Original audit files unchanged.'
+    $status.Text='Name saved. The storage check files themselves are unchanged.'
 }
 function Show-AuditRuns {
     $rows=@(foreach($r in @(Get-AuditRuns)){
@@ -662,7 +820,7 @@ function Show-AuditRuns {
         [pscustomobject]@{Started=(Get-AuditDate $r);Status=$state;Role=$role;Label=$label;Files=$files;ScanIssues=$issues;Snapshot=$r.Name}
     })
     Fill-Grid $historyGrid $rows @('Started','Status','Role','Label','Files','ScanIssues','Snapshot')
-    $historyInfo.Text="$($script:reports.Count) completed / $($rows.Count) total runs. Incomplete runs are excluded from comparisons."
+    $historyInfo.Text="$($script:reports.Count) finished storage check(s) of $($rows.Count) total. Unfinished checks are left out of comparisons."
 }
 function Color-Changes($grid,[string]$column) {
     if(-not $grid.Columns.Contains($column)){return}
@@ -676,10 +834,10 @@ function Color-Changes($grid,[string]$column) {
     }
 }
 function Compare-Audits([string]$kind) {
-    if($compareFrom.SelectedIndex -lt 0 -or $compareTo.SelectedIndex -lt 0){throw 'Choose two completed audits.'}
-    if($compareFrom.SelectedIndex -eq $compareTo.SelectedIndex){throw 'Choose two different snapshots.'}
+    if($compareFrom.SelectedIndex -lt 0 -or $compareTo.SelectedIndex -lt 0){throw 'Pick two storage checks to compare.'}
+    if($compareFrom.SelectedIndex -eq $compareTo.SelectedIndex){throw 'Pick two different storage checks.'}
     $a=$script:reports[$compareFrom.SelectedIndex]; $b=$script:reports[$compareTo.SelectedIndex]
-    if(-not (Test-CompletedAudit $a) -or -not (Test-CompletedAudit $b)){throw 'One of the selected audits is incomplete.'}
+    if(-not (Test-CompletedAudit $a) -or -not (Test-CompletedAudit $b)){throw 'One of the selected storage checks did not finish.'}
     $rows=@(); $cols=@()
     switch($kind){
         'Drives' {
@@ -719,6 +877,9 @@ function Compare-Audits([string]$kind) {
 }
 function Refresh-ReportGrid {
     $rows=@(); $cols=@('Path','GiB'); $view=[string]$viewPick.SelectedItem
+    $isBrowse=($view -eq 'Browse folders')
+    $browseUp.Visible=$isBrowse; $browseOpen.Visible=$isBrowse; $browseCrumb.Visible=$isBrowse
+    if($isBrowse){ Show-Browse; return }
     if($view -eq 'Drive history'){
         $cols=@('Audit','Drive','UsedGiB','FreeGiB','ChangeFromBaselineGiB')
         $baseline=@{}
@@ -749,7 +910,35 @@ function Refresh-ReportGrid {
     Color-Changes $reportGrid 'ChangeFromBaselineGiB'
     $viewInfo.Text="Showing $([Math]::Min(1000,$rows.Count)) of $($rows.Count) rows"
 }
-function Refresh-Apps { Fill-Grid $softwareGrid @(Get-AppSnapshot | Sort-Object Name) @('Name','Version','Location','Type') 1000 }
+# Installed programs. The registry list is what most people mean by "apps"; the
+# Windows built-in packages (GUID names, frameworks, system apps) are hidden
+# unless asked for. The list is read once and re-filtered from memory.
+$script:appCache=$null; $script:appsDirty=$true
+function Test-BuiltInApp($a){
+    if([string]$a.Type -ne 'Appx-current-user'){ return $false }
+    $n=[string]$a.Name; $loc=[string]$a.Location
+    ($n -match '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') -or ($n -match '^[0-9a-zA-Z]{20,}$') -or ($n -match '^(Microsoft\.(Windows|Win32|UI|NET|VCLibs|Services|WindowsAppRuntime|DesktopAppInstaller|SecHealth|AAD|AccountsControl|AsyncTextService|BioEnrollment|CredDialogHost|ECApp|LockApp|Edge|Paint|MicrosoftEdge|Xbox|GamingApp|People|StorePurchaseApp|WidgetsPlatformRuntime)|Windows\.|MicrosoftWindows\.|NcsiUwp|MicrosoftCorporationII\.Windows|c5e2524a|E2A4F912|F46D4000)') -or ($loc -like 'C:\Windows\*')
+}
+function Show-Apps {
+    if($null -eq $script:appCache){ return }
+    $term=$appFilter.Text.Trim(); $all=@($script:appCache)
+    $rows=@(foreach($a in $all){
+        if(-not $appSystem.Checked -and (Test-BuiltInApp $a)){ continue }
+        if($term -and ([string]$a.Name).IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -lt 0){ continue }
+        [pscustomobject]@{Name=$a.Name;Version=$a.Version;Location=$a.Location;Type=$(if([string]$a.Type -eq 'Registry'){'Program'}else{'Store app'})}
+    })
+    Fill-Grid $softwareGrid $rows @('Name','Version','Location','Type') 1000
+    $appInfo.Text="$($rows.Count) shown of $($all.Count) found"
+}
+function Refresh-Apps {
+    $script:appCache=@(Get-AppSnapshot | Sort-Object Name); $script:appsDirty=$false
+    Show-Apps
+}
+function Package-Search {
+    $q=$package.Text.Trim()
+    if($q -notmatch '^[\w .+-]{2,60}$'){ throw 'Type part of an app name (2 to 60 letters or numbers), for example: firefox' }
+    Start-Task "Search apps: $q" ('& winget.exe search '+(Quote-PS $q)+' --source winget --disable-interactivity; if($LASTEXITCODE -ne 0){throw "No result or search failed (winget exit code $LASTEXITCODE)."}')
+}
 function Refresh-Cleanup {
     $latest=Get-CompletedAudits | Select-Object -First 1
     $rows=@();if($latest){$rows=@(Read-CsvSafe (Join-Path $latest.FullName 'CleanupCandidates.csv'))}
@@ -781,16 +970,18 @@ function Get-TopFolders {
     $latest=$script:reports | Select-Object -First 1
     if(-not $latest){ return $script:topFolderCache }
     if($script:topFolderCache.Audit -ne $latest.Name){
+        # Same fast index the Storage page browses (parsed once per storage check).
+        $idx=Get-FolderIndexFor $latest.FullName
         $rows=New-Object 'System.Collections.Generic.List[object]'; $total=[long]0
-        foreach($f in @(Read-CsvSafe (Join-Path $latest.FullName 'Folders.csv'))){
-            if($f.Path -eq 'C:\'){ $total=[long]$f.Bytes }
-            elseif($f.Path -match '^C:\\[^\\]+$'){ $rows.Add([pscustomobject]@{Path=$f.Path;Bytes=[long]$f.Bytes}) }
-        }
+        if($idx.Size.ContainsKey('c:\')){ $total=[long]$idx.Size['c:\'] }
+        if($idx.Children.ContainsKey('c:\')){ foreach($k in $idx.Children['c:\'].ToArray()){ $rows.Add([pscustomobject]@{Path=$k.Path;Bytes=[long]$k.Bytes}) } }
         $script:topFolderCache=@{Audit=$latest.Name;Items=$rows.ToArray();Total=$total;Time=(Get-AuditTime $latest)}
     }
     $script:topFolderCache
 }
+$script:attentionItems=New-Object 'System.Collections.Generic.List[object]'
 function Add-Attention([string]$state,[string]$text,[string]$action='',[scriptblock]$go=$null){
+    $script:attentionItems.Add(@{State=$state;Text=$text;Action=$action;Go=$go})
     $row=New-Object Windows.Forms.TableLayoutPanel; $row.ColumnCount=3; $row.Height=46; $row.Width=[Math]::Max(300,$attention.ClientSize.Width-24); $row.Margin=New-Object Windows.Forms.Padding(0,0,0,4)
     [void]$row.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Absolute',26))); [void]$row.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',100))); [void]$row.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Absolute',96)))
     $dot=New-Object Windows.Forms.Label; $dot.Text=[string][char]0x25CF; $dot.Font=New-Object Drawing.Font('Segoe UI',12); $dot.Dock='Fill'; $dot.TextAlign='MiddleCenter'
@@ -807,11 +998,15 @@ function Refresh-Home {
     # Drive donuts and KPIs.
     $donuts=New-Object 'System.Collections.Generic.List[object]'
     $c=$drives | Where-Object Drive -eq 'C' | Select-Object -First 1
+    $cState='good'
     if($c){
-        $frac=$c.UsedBytes/[double]$c.TotalBytes; $state=if($c.FreeBytes -lt 50GB){'bad'}elseif($c.FreeBytes -lt 150GB){'warn'}else{'good'}
+        $frac=$c.UsedBytes/[double]$c.TotalBytes; $freeFrac=1.0-$frac
+        # Low = under 10% or 25 GB free; getting low = under 20% or 60 GB (works for small and large disks).
+        $state=if($c.FreeBytes -lt 25GB -or $freeFrac -lt 0.10){'bad'}elseif($c.FreeBytes -lt 60GB -or $freeFrac -lt 0.20){'warn'}else{'good'}
+        $cState=$state
         $col=switch($state){'bad'{$script:T.Bad}'warn'{$script:T.Warn}default{$script:T.Accent}}
         $donuts.Add(@{Fraction=$frac;Center=('{0:P0}' -f $frac);Sub='used';Title='C:  Internal SSD';Detail="$(Format-Size $c.FreeBytes) free of $(Format-Size $c.TotalBytes)";Color=$col})
-        $msg=switch($state){'bad'{'Very low: free up space before large installs'}'warn'{'Getting low: review growth and old projects'}default{"Healthy  -  $('{0:P0}' -f $frac) used"}}
+        $msg=switch($state){'bad'{'Very low: free up space before installing anything big'}'warn'{'Getting low: time for a clean-up'}default{"Healthy  -  $('{0:P0}' -f $frac) used"}}
         Set-Kpi $kpiFree (Format-Size $c.FreeBytes) $msg $state
     }
     $d=$drives | Where-Object Drive -eq $ext.Letter | Select-Object -First 1
@@ -863,10 +1058,11 @@ function Refresh-Home {
     # Needs attention.
     $attention.SuspendLayout()
     try{
+        $script:attentionItems.Clear()
         foreach($ctl in @($attention.Controls)){ $ctl.Dispose() }
         $attention.Controls.Clear()
         $n=0
-        if($c -and $c.FreeBytes -lt 150GB){ Add-Attention $(if($c.FreeBytes -lt 50GB){'bad'}else{'warn'}) "Only $(Format-Size $c.FreeBytes) free on C:." 'Free up' { $tabs.SelectedTab=$cleanupTab }; $n++ }
+        if($c -and $cState -ne 'good'){ Add-Attention $cState "Only $(Format-Size $c.FreeBytes) free on your main drive (C:)." 'Free up' { $tabs.SelectedTab=$cleanupTab }; $n++ }
         if(-not $latest){ Add-Attention 'warn' 'No storage check yet. Run one to start tracking changes.' 'Check now' { Run-Audit $true }; $n++ }
         elseif($lastAge.TotalDays -gt 7){ Add-Attention 'warn' "Last storage check was $(Format-Ago (Get-AuditTime $latest))." 'Check now' { Run-Audit $true }; $n++ }
         if(-not $ext.VolumeGuid){ Add-Attention 'warn' 'External drive not set up. Register it to archive projects safely.' 'Settings' { $tabs.SelectedTab=$settingsTab }; $n++ }
@@ -879,6 +1075,13 @@ function Refresh-Home {
         if($latest){ try{ $meta=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $latest.FullName 'Complete.json') -Raw); if([int]$meta.ScanErrors -gt 0){ Add-Attention 'info' "$($meta.ScanErrors) folders could not be read in the last check (normal for protected system folders)." 'Details' { $viewPick.SelectedItem='Scan issues'; $tabs.SelectedTab=$reportsTab }; $n++ } }catch{} }
         if($n -eq 0){ Add-Attention 'good' 'All good. Nothing needs your attention right now.' }
     } finally { $attention.ResumeLayout() }
+    # Status banner: the most important thing, in one sentence.
+    $urgent=@($script:attentionItems | Where-Object { $_.State -eq 'bad' } | Select-Object -First 1)
+    if(-not $urgent.Count){ $urgent=@($script:attentionItems | Where-Object { $_.State -eq 'warn' } | Select-Object -First 1) }
+    if(-not $latest){ Set-Hero 'info' 'Let''s take a first look at your PC' 'A quick storage check takes about a minute. It only reads, it never changes anything.' 'Check storage now' { Run-Audit $true } }
+    elseif($urgent.Count -and $urgent[0].State -eq 'bad'){ Set-Hero 'bad' 'Something needs your attention' $urgent[0].Text $(if($urgent[0].Action){$urgent[0].Action}else{'Check storage now'}) $(if($urgent[0].Go){$urgent[0].Go}else{{ Run-Audit $true }}) }
+    elseif($urgent.Count){ Set-Hero 'warn' 'A few things are worth a look' $urgent[0].Text $(if($urgent[0].Action){$urgent[0].Action}else{'Check storage now'}) $(if($urgent[0].Go){$urgent[0].Go}else{{ Run-Audit $true }}) }
+    else { Set-Hero 'good' 'Your PC is in good shape' $(if($c){"$(Format-Size $c.FreeBytes) free on your main drive. Last storage check: $(Format-Ago (Get-AuditTime $latest))."}else{"Last storage check: $(Format-Ago (Get-AuditTime $latest))."}) 'Check storage now' { Run-Audit $true } }
 }
 function Refresh-Config {
     $expected=Get-ExpectedPaths
@@ -1173,7 +1376,8 @@ function Refresh-All {
     Require-Drive
     $form.Cursor=[Windows.Forms.Cursors]::WaitCursor
     try{
-        Refresh-Reports; Refresh-Cleanup; Refresh-Config; Refresh-Apps; Refresh-Projects; Refresh-DevTools
+        Refresh-Reports; Refresh-Cleanup; Refresh-Config; Refresh-Projects; Refresh-DevTools
+        $script:appsDirty=$true; if($tabs.SelectedTab -eq $softwareTab){ Refresh-Apps }
         Refresh-ExternalInfo
         Refresh-Home
     } finally { $form.Cursor=[Windows.Forms.Cursors]::Default }
@@ -1204,6 +1408,40 @@ function Package-Action([string]$action) {
 function Selected-Candidate {
     if($cleanupGrid.SelectedRows.Count -ne 1){throw 'Select one candidate row first.'}
     [string]$cleanupGrid.SelectedRows[0].Cells['Path'].Value
+}
+# ---- Junk files (temporary files + Recycle Bin) ----------------------------
+function JunkCommand([string]$args2){ '& '+(Quote-PS (Join-Path $engine 'Clean-Junk.ps1'))+' '+$args2 }
+function Start-JunkPreview {
+    Start-Task 'Looking for junk files (read-only)' (JunkCommand '-Action Preview -ResultFolder __TASK_FOLDER__') {
+        param($folder)
+        $j=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $folder 'Junk.json') -Raw)
+        $tempBytes=[long]$j.TempBytes; $binBytes=[long]$j.BinBytes
+        if($tempBytes -lt 1MB -and $binBytes -lt 1MB){ Alert "Nothing worth cleaning right now.`r`n`r`nTemporary files: $(Format-Size $tempBytes)`r`nRecycle Bin: $(Format-Size $binBytes)"; return }
+        $text=@(
+            "Temporary files:  $(Format-Size $tempBytes)   ($([long]$j.TempFiles) files older than $($j.MinAgeDays) days)"
+            "Recycle Bin:      $(Format-Size $binBytes)   ($([long]$j.BinItems) items)"
+            ''
+            'What happens when you click Clean up:'
+            "  - Only temporary files older than $($j.MinAgeDays) days are removed, from your own Temp folder:"
+            "    $($j.TempRoot)"
+            '  - Files that a program is still using are skipped, never forced.'
+            '  - Your documents, pictures, downloads and desktop are never touched.'
+            '  - Temporary files do not go to the Recycle Bin. They are removed for good, which is safe: programs recreate what they need.'
+            ''
+            'The Recycle Bin is only emptied if you tick the box below. That cannot be undone.'
+        ) -join "`r`n"
+        $answer=Show-TextDialog 'Clean up junk files?' $text 'Clean up' $(if([long]$j.BinItems -gt 0){'Also empty the Recycle Bin (permanent)'}else{''})
+        if(-not $answer.OK){ Set-Status 'Nothing was changed.'; return }
+        $flags=''
+        if([long]$j.TempFiles -eq 0){ $flags+=' -SkipTemp' }
+        if($answer.Checked){ $flags+=' -IncludeRecycleBin' }
+        if($flags -match 'SkipTemp' -and $flags -notmatch 'IncludeRecycleBin'){ Alert 'Nothing to clean: there are no old temporary files, and you did not choose the Recycle Bin.'; return }
+        Start-Task 'Cleaning up junk files' (JunkCommand ('-Action Clean -MinAgeDays '+[int]$j.MinAgeDays+' -ResultFolder __TASK_FOLDER__'+$flags)) {
+            param($f2)
+            $r=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $f2 'JunkResult.json') -Raw)
+            Alert "Done. You freed about $(Format-Size ([long]$r.TempBytes+[long]$r.BinBytes)).`r`n`r`nTemporary files removed: $([long]$r.TempDeleted) ($([long]$r.TempSkipped) skipped because they were in use).`r`nRecycle Bin items removed: $([long]$r.BinItems)."
+        } 'Cancelling is safe. Files already removed stay removed; nothing else is touched.' $true
+    } '' $true
 }
 function Cleanup-Action([bool]$apply){
     $path=Selected-Candidate
@@ -1315,6 +1553,8 @@ function New-Shortcut {
     Alert "Desktop shortcut ready: $(Split-Path -Leaf $path). The external drive is optional."
 }
 # Wire events only after controls and functions exist.
+$appFilter.Add_TextChanged({ try{ Show-Apps }catch{ Set-Status $_.Exception.Message 'warn' } })
+$appSystem.Add_CheckedChanged({ try{ Show-Apps }catch{ Set-Status $_.Exception.Message 'warn' } })
 $reportPick.Add_SelectedIndexChanged({
     try { if($script:refreshingReports){return}; if($reportPick.SelectedIndex -ge 0 -and $reportPick.SelectedIndex -lt $script:reports.Count){$script:selectedAudit=$script:reports[$reportPick.SelectedIndex].FullName;Refresh-ReportGrid} }catch{$status.Text=$_.Exception.Message}
 })
@@ -1372,10 +1612,11 @@ $timer.Add_Tick({
         }
     }catch{$status.Text="Activity monitor: $($_.Exception.Message)"}
 })
-$form.Add_FormClosing({param($sender,$eventArgs) if($null -ne $script:task){$eventArgs.Cancel=$true;Alert 'An operation is still running. Wait until it finishes, or use Activity > Cancel operation.'}})
+$form.Add_FormClosing({param($sender,$eventArgs) if($null -ne $script:task -and -not $script:task.Elevated){$eventArgs.Cancel=$true;Alert 'Something is still running. Wait until it finishes, or click Cancel in the bar at the bottom.'}})
 $form.Add_KeyDown({param($sender,$e) if($e.KeyCode -eq 'F1'){ $e.Handled=$true; try{ Show-ContextHelp }catch{ $status.Text=$_.Exception.Message } } })
-Build-Nav @('Home','Storage & reports','Audit history','Projects','Cleanup','Software','Development','Dev tools','System','Help','Activity','Settings')
+Build-Nav @(@{Section='Overview'},'Home',@{Section='Your PC'},'Storage & reports','Cleanup','Projects','Software',@{Section='Help and settings'},'Help','Settings',@{Section='Advanced';Advanced=$true},'Audit history','Development','Dev tools','System','Activity')
 Apply-AppTheme
+Set-AdvancedMode ([bool]((Get-PccSettings).ShowAdvanced)) $false
 $tabs.SelectedTab=$homeTab; Update-Nav
 try { Refresh-All } catch { Set-Status "Initial refresh failed: $($_.Exception.Message)" 'bad'; Alert $status.Text }
 try { Load-Help } catch { Set-Status "Help unavailable: $($_.Exception.Message)" 'warn' }
@@ -1393,9 +1634,25 @@ if($env:PCC_SMOKE_RESULT){
         }
         foreach($v in @('Projects','Archives')){ try{ $projectView.SelectedItem=$v; Refresh-Projects; $lines.Add("VIEW OK $v rows=$($projectsGrid.Rows.Count)") }catch{ $lines.Add("VIEW FAIL $v $($_.Exception.Message)") } }
         foreach($v in @($viewPick.Items)){ try{ $viewPick.SelectedItem=$v; $lines.Add("REPORT OK $v rows=$($reportGrid.Rows.Count)") }catch{ $lines.Add("REPORT FAIL $v $($_.Exception.Message)") } }
+        try{
+            $viewPick.SelectedItem='Browse folders'; Browse-To 'C:\'
+            $top=[string]$reportGrid.Rows[0].Cells['Path'].Value; $topRows=$reportGrid.Rows.Count
+            Browse-To $top; $inner=$reportGrid.Rows.Count; Browse-Up
+            $sortKey=[double]$reportGrid.Rows[0].Cells['Size'].Tag
+            $lines.Add("BROWSE OK root=$topRows rows, '$top' has $inner rows, back at '$($script:browsePath)', first size tag=$sortKey")
+            if($script:browsePath -ne 'C:\'){ $lines.Add('BROWSE FAIL Up did not return to C:\') }
+        }catch{ $lines.Add("BROWSE FAIL $($_.Exception.Message)") }
         $viewPick.SelectedIndex=0
         foreach($k in @('Drives','Apps','Folders')){ try{ if($script:reports.Count -ge 2){Compare-Audits $k; $lines.Add("COMPARE OK $k rows=$($historyGrid.Rows.Count)")} }catch{ $lines.Add("COMPARE FAIL $k $($_.Exception.Message)") } }
         try{ $helpSearch.Text='pnpm store'; $lines.Add("SEARCH OK matches=$($script:helpShown.Count) cmds=$($helpCmds.Items.Count)"); $helpSearch.Text='' }catch{ $lines.Add("SEARCH FAIL $($_.Exception.Message)") }
+        try{
+            $lines.Add("HERO $($heroTitle.Text) | $($heroSub.Text) | button=$($heroBtn.Text)")
+            Set-AdvancedMode $true $false; $advOn=@($script:pages | Where-Object { $_.Nav -and $_.Nav.Visible }).Count
+            Set-AdvancedMode $false $false; $advOff=@($script:pages | Where-Object { $_.Nav -and $_.Nav.Visible }).Count
+            $lines.Add("NAV simple=$advOff advanced=$advOn")
+            if($advOff -ge $advOn){ $lines.Add('NAV FAIL advanced mode shows no extra pages') }
+        }catch{ $lines.Add("NAV FAIL $($_.Exception.Message)") }
+        try{ $tabs.SelectedTab=$softwareTab; [Windows.Forms.Application]::DoEvents(); $lines.Add("APPS OK $($appInfo.Text)"); $appFilter.Text='7-Zip'; $lines.Add("APPS FILTER rows=$($softwareGrid.Rows.Count)"); $appFilter.Text=''; $tabs.SelectedTab=$homeTab }catch{ $lines.Add("APPS FAIL $($_.Exception.Message)") }
         foreach($k in @($kpiFree,$kpiExt,$kpiProj,$kpiCheck,$kpiClean,$kpiProjSize,$kpiProjDeps)){ $lines.Add("KPI $($k.Tag.Caption.Text) = $($k.Tag.Value.Text) | $($k.Tag.Sub.Text)") }
         foreach($row in $attention.Controls){ $lines.Add("ATTENTION $(@($row.Controls | Where-Object { $_ -is [Windows.Forms.Label] })[-1].Text)") }
         foreach($ch in @(@{N='donut';C=$donutChart},@{N='line';C=$lineChart},@{N='bars';C=$barsChart},@{N='projects';C=$projChart},@{N='cleanup';C=$cleanChart})){

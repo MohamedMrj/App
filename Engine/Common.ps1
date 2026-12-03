@@ -1,6 +1,6 @@
 ﻿# Shared functions, Windows PowerShell 5.1. No changes outside report folders.
 Set-StrictMode -Version 2
-$script:PccVersion = '1.4.1'
+$script:PccVersion = '1.5.0'
 function Get-ManagementRoot { Join-Path $env:LOCALAPPDATA 'SystemManagement' }
 
 # --- Settings -------------------------------------------------------------
@@ -16,6 +16,7 @@ function Get-PccDefaultSettings {
         RestoreRoot = 'C:\Development\ActiveProjects'
         InactiveDays = 90
         Theme = 'Light'
+        ShowAdvanced = $false
     }
 }
 function Get-PccSettingsPath { Join-Path (Get-ManagementRoot) 'Configuration\Settings.json' }
@@ -207,4 +208,122 @@ function Read-SnapshotRows([string]$Path,[string]$RequiredProperty) {
         }
         Write-Output $row
     }
+}
+
+# --- Storage folder index (Storage page: browse folders) ---------------------
+# Folders.csv of an audit holds one row per folder (60k+ rows). PowerShell loops
+# are slow for that, so a small compiled class parses it (about 0.2 s).
+function Get-ParentPath([string]$Path) {
+    if ($Path.Length -le 3) { return '' }
+    $i = $Path.LastIndexOf('\')
+    if ($i -lt 0) { return '' }
+    $p = $Path.Substring(0, $i)
+    if ($p.Length -eq 2) { $p += '\' }
+    $p
+}
+# Returns Children (parent path -> list of folder rows with Path, Name, Bytes),
+# Size (path -> bytes) and Roots (drive roots found, e.g. C:\). Dictionaries are
+# case-insensitive. The parse runs in a small compiled class: the same loop in
+# PowerShell takes about 2 s for 60k rows, and Import-Csv alone 0.4 s.
+if (-not ('PCC.FolderIndex' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+namespace PCC {
+    public class FolderRow { public string Path; public string Name; public long Bytes; }
+    public class FolderIndex {
+        public Dictionary<string, List<FolderRow>> Children = new Dictionary<string, List<FolderRow>>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, long> Size = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        public FolderRow[] Roots = new FolderRow[0];
+        // Folders.csv is written by Export-Csv with every field quoted. A Windows
+        // path cannot contain a double quote, so splitting on "," is exact.
+        public static FolderIndex Read(string csvPath) {
+            FolderIndex idx = new FolderIndex();
+            List<FolderRow> roots = new List<FolderRow>();
+            int pathCol = 0, bytesCol = 1; bool first = true;
+            string[] sep = new string[] { "\",\"" };
+            foreach (string line in File.ReadLines(csvPath)) {
+                if (line.Length == 0) continue;
+                string[] parts = line.Trim('"').Split(sep, StringSplitOptions.None);
+                if (first) {
+                    first = false;
+                    for (int i = 0; i < parts.Length; i++) { if (parts[i] == "Path") pathCol = i; else if (parts[i] == "Bytes") bytesCol = i; }
+                    continue;
+                }
+                if (parts.Length <= Math.Max(pathCol, bytesCol)) continue;
+                long bytes;
+                if (!long.TryParse(parts[bytesCol], out bytes)) continue;
+                string path = parts[pathCol];
+                if (path.Length == 0) continue;
+                idx.Size[path] = bytes;
+                int cut = path.LastIndexOf('\\');
+                FolderRow row = new FolderRow();
+                row.Path = path; row.Bytes = bytes; row.Name = path.Substring(cut + 1);
+                if (path.Length <= 3) { row.Name = path; roots.Add(row); continue; }
+                string parent = (cut <= 2) ? path.Substring(0, 3) : path.Substring(0, cut);
+                List<FolderRow> list;
+                if (!idx.Children.TryGetValue(parent, out list)) { list = new List<FolderRow>(); idx.Children[parent] = list; }
+                list.Add(row);
+            }
+            idx.Roots = roots.ToArray();
+            return idx;
+        }
+    }
+}
+'@
+}
+function Read-FolderIndex([string]$CsvPath) {
+    if (-not (Test-Path -LiteralPath $CsvPath -PathType Leaf)) { return (New-Object PCC.FolderIndex) }
+    [PCC.FolderIndex]::Read($CsvPath)
+}
+
+# --- Storage check retention --------------------------------------------------
+# Every storage check is about 8 MB. Old ones can be removed; the newest
+# checks, the oldest completed one (the baseline) and named checks are kept.
+$script:AuditNamePattern = '^Audit-\d{8}-\d{6}-[a-f0-9]+$'
+function Test-AuditRunComplete([string]$Dir) {
+    foreach ($name in @('Complete.json','Drives.json','Apps.json','Folders.csv','Report.html')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Dir $name) -PathType Leaf)) { return $false }
+    }
+    try {
+        $meta = ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $Dir 'Complete.json') -Raw)
+        return ($null -ne $meta -and $null -ne $meta.PSObject.Properties['Completed'] -and -not [string]::IsNullOrWhiteSpace([string]$meta.Completed))
+    } catch { return $false }
+}
+function Get-DirectoryBytes([string]$Dir) {
+    $sum = [long]0
+    try { foreach ($f in [IO.Directory]::EnumerateFiles($Dir, '*', [IO.SearchOption]::AllDirectories)) { $sum += ([IO.FileInfo]$f).Length } } catch { }
+    $sum
+}
+function Get-AuditPrunePlan([string]$AuditRoot,[int]$Keep = 10,[string[]]$KeepNames = @()) {
+    if (-not (Test-Path -LiteralPath $AuditRoot -PathType Container)) { return @() }
+    $dirs = @(Get-ChildItem -LiteralPath $AuditRoot -Directory -Force | Where-Object { $_.Name -match $script:AuditNamePattern -and -not (Test-Link $_) } | Sort-Object { $_.Name } -Descending)
+    $complete = @($dirs | Where-Object { Test-AuditRunComplete $_.FullName })
+    $keepSet = @{}
+    foreach ($d in @($complete | Select-Object -First $Keep)) { $keepSet[$d.Name] = $true }
+    if ($complete.Count) { $keepSet[$complete[-1].Name] = $true }
+    foreach ($n in $KeepNames) { $keepSet[$n] = $true }
+    $plan = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($d in $dirs) {
+        if ($keepSet.ContainsKey($d.Name)) { continue }
+        $isComplete = (@($complete | Where-Object { $_.Name -eq $d.Name }).Count -gt 0)
+        if (-not $isComplete -and $d.LastWriteTime -gt (Get-Date).AddDays(-1)) { continue }   # may still be running
+        $plan.Add([pscustomobject]@{ Name = $d.Name; Path = $d.FullName; Bytes = (Get-DirectoryBytes $d.FullName); Reason = $(if ($isComplete) { 'Older storage check' } else { 'Unfinished storage check' }) })
+    }
+    $plan.ToArray()
+}
+function Remove-AuditRuns($Plan,[string]$AuditRoot) {
+    $root = [IO.Path]::GetFullPath($AuditRoot).TrimEnd('\')
+    $removed = 0; $bytes = [long]0
+    foreach ($p in @($Plan)) {
+        if ($null -eq $p) { continue }
+        $full = [IO.Path]::GetFullPath([string]$p.Path).TrimEnd('\')
+        if ((Split-Path -Parent $full) -ne $root -or (Split-Path -Leaf $full) -notmatch $script:AuditNamePattern) { throw "Refusing to remove outside the storage check folder: $full" }
+        if (-not (Test-Path -LiteralPath $full -PathType Container)) { continue }
+        if (Test-Link (Get-Item -LiteralPath $full -Force)) { throw "Refusing to remove a link: $full" }
+        Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction Stop
+        $removed++; $bytes += [long]$p.Bytes
+    }
+    [pscustomobject]@{ Removed = $removed; Bytes = $bytes }
 }

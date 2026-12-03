@@ -55,3 +55,36 @@ Describe 'UI toolkit' {
         $k.Tag.Sub.ForeColor | Should Be $script:T.Bad
     }
 }
+
+Describe 'Grid sorting and share bars' {
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"; . "$engine\UiKit.ps1"
+    function New-SortGrid {
+        $g = New-Object Windows.Forms.DataGridView
+        [void]$g.Columns.Add('Size', 'Size'); [void]$g.Columns.Add('Share', 'Share')
+        foreach ($row in @(@('9 MB', 9MB), @('1.2 GB', 1.2GB), @('500 KB', 500KB))) {
+            $i = $g.Rows.Add(); $g.Rows[$i].Cells['Size'].Value = $row[0]; $g.Rows[$i].Cells['Size'].Tag = [double]$row[1]
+        }
+        $g
+    }
+    It 'sorts a friendly size label by its numeric tag, not by text' {
+        $g = New-SortGrid
+        $e = New-Object Windows.Forms.DataGridViewSortCompareEventArgs $g.Columns['Size'], '1.2 GB', '9 MB', 1, 0
+        Compare-GridCells $g $e
+        $e.Handled | Should Be $true
+        $e.SortResult -gt 0 | Should Be $true      # 1.2 GB > 9 MB although '1' < '9' as text
+        $e2 = New-Object Windows.Forms.DataGridViewSortCompareEventArgs $g.Columns['Size'], '500 KB', '9 MB', 2, 0
+        Compare-GridCells $g $e2
+        $e2.SortResult -lt 0 | Should Be $true
+    }
+    It 'sorts invariant-culture numbers numerically and leaves text alone' {
+        $g = New-Object Windows.Forms.DataGridView
+        [void]$g.Columns.Add('N', 'N'); [void]$g.Rows.Add('10.5'); [void]$g.Rows.Add('9.25'); [void]$g.Rows.Add('abc'); [void]$g.Rows.Add('abd')
+        $e = New-Object Windows.Forms.DataGridViewSortCompareEventArgs $g.Columns['N'], '10.5', '9.25', 0, 1
+        Compare-GridCells $g $e
+        $e.SortResult -gt 0 | Should Be $true
+        $t = New-Object Windows.Forms.DataGridViewSortCompareEventArgs $g.Columns['N'], 'abc', 'abd', 2, 3
+        Compare-GridCells $g $t
+        $t.Handled | Should Be $false
+    }
+}

@@ -10,7 +10,7 @@ Your setup is intended to make storage predictable, not to eliminate every Windo
 |---|---|
 | Install a desktop application | PC Control Center → Software → Package details → Install |
 | Find the Winget ID | `winget search "application name"` |
-| Uninstall a desktop application | Software → Package ID → Uninstall |
+| Uninstall a desktop application | Apps → App name or ID → Uninstall |
 | Update one application | `winget upgrade --id Git.Git --exact --source winget` (example) |
 | Install a Python library | In its project: `uv add requests` |
 | Install a JavaScript library | In its project: `pnpm.cmd add axios` |
@@ -82,7 +82,7 @@ Launch it with the desktop shortcut **PC Control Center - Local**. Since 1.4.1 i
 
 ### Finding your way around
 
-The **sidebar** on the left opens each page: Home, Storage, History, Projects, Clean up, Apps, Developer, Dev tools, System, Help, Activity and Settings. Each page shows its title and a one-line explanation at the top, with **Refresh** and **Help (F1)** on the right. **Dark mode** / **Light mode** at the bottom of the sidebar switches the theme. Your choice is remembered.
+The **sidebar** on the left opens each page. It shows the everyday pages by default, in three groups: **Overview** (Home), **Your PC** (Storage, Clean up, Projects, Apps) and **Help and settings** (Help, Settings). The pages for power users (History, Developer, Dev tools, System and Activity) are hidden until you click **Show advanced pages** at the bottom of the sidebar (or tick the same option in Settings). The choice is remembered. Activity is always reachable from **Show details** in the status bar. Each page shows its title and a one-line explanation at the top, with **Refresh** and **Help (F1)** on the right. **Dark mode** / **Light mode** at the bottom of the sidebar switches the theme. Your choice is remembered.
 
 The **status bar** at the bottom shows what is happening. While an operation runs, it shows a moving progress bar, the latest step (for example *Copied 500 of 2000 files*), **Show details** (opens Activity) and **Cancel**. When it finishes, it shows *Done* (green), *Failed* (red) or *Cancelled*. If something fails while you are on another page, a message asks whether to show the details: failures are never silent.
 
@@ -94,7 +94,8 @@ Home is your dashboard. Nothing on it changes your PC.
 
 | Part | What it shows |
 |---|---|
-| Free space on C: | Free space now. Green = healthy, amber = below 150 GB, red = below 50 GB |
+| Status banner (top) | One plain sentence about your PC (*Your PC is in good shape*, *A few things are worth a look*, *Something needs your attention*) and one button for the best next step |
+| Free space on C: | Free space now. Green = healthy, amber = under 20% or 60 GB free, red = under 10% or 25 GB free |
 | External drive | Whether the registered Seagate is connected, and its free space. *Not set up* means: register it in Settings |
 | Projects | Number of projects from the last project scan, total size, and how many have uncommitted or unpushed Git work |
 | Last storage check | How long ago the last storage check ran, and how much C: grew or shrank since the one before |
@@ -102,7 +103,7 @@ Home is your dashboard. Nothing on it changes your PC.
 | Used space over time | Used GB on each drive, one point per storage check |
 | What uses space on C: | The largest top-level folders from the latest storage check. Sizes are file sizes; Windows hard links can make system folders look larger than the disk space they use |
 | Needs your attention | Low space, an old or missing storage check, an unregistered drive, unsaved Git work, inactive projects, rebuildable dependencies, unfinished archives. Each has a button that takes you to the right page |
-| What would you like to do? | **Check storage now** (quick C: check, about a minute), **Free up space**, **Manage projects**, **Install or remove apps**, **Read the handbook** |
+| What would you like to do? | **Check storage now** (quick C: check, about a minute), **Clean up junk files** (finds temporary files and the Recycle Bin, then asks), **See what uses space**, **Manage projects**, **Install or remove apps** |
 
 Run a storage check before and after a major installation or cleanup. A completed check can still list unreadable folders (normal for protected system folders). D: offline is normal.
 
@@ -112,33 +113,45 @@ Run a storage check before and after a major installation or cleanup. A complete
 |---|---|
 | Register connected drive | Records the connected D: volume's identity (volume GUID + serial number). Afterwards any other device that receives D: is treated as offline. Required before archiving. If Home says the Seagate is connected under another letter, assign D: in Disk Management: the application never trusts a different letter |
 | Open archive folder | Opens D:\Development\ArchivedProjects |
+| Show advanced pages | Shows or hides History, Developer, Dev tools, System and Activity in the sidebar |
 | Light / Dark | Chooses the theme |
 | Create desktop shortcut | Creates or replaces a shortcut after approval |
 | Import old D: history | Copies historical records from D:\SystemManagement to C: without deleting originals |
 | Run self-test | Runs the application's automated tests (temporary folders only; never touches your data or D:). The result appears in Activity |
+| Tidy old storage checks | Every storage check is about 8 MB. This keeps your 10 newest checks, the very first one (the baseline) and any you gave a name, and removes the rest after you confirm. Unfinished checks older than a day are removed too. Only stored scan results are deleted; no file on your PC is touched |
 | Open logs / Open configuration | Opens those local folders |
 
 ### Storage & reports
 
-(Sidebar: **Storage**.) Select a **Storage check**: the newest completed one is listed first, and its name contains the date/time and any saved label. **Check storage now** scans C: only (about a minute). **Full check (C: + D:)** also scans the external drive when it is connected, which is slow on a USB HDD. **Open HTML** and **Open report folder** open the saved report. The View menu provides Largest folders, Largest files, Cache locations, Folder changes, Application changes, Installed applications, Scan issues and Drive history. Use Filter to search paths and names.
+(Sidebar: **Storage**.) **Check storage now** scans C: only (about a minute). **Full check (all drives)** also scans the external drive when it is connected, which is slow on a USB HDD. **Results from** chooses which storage check you are looking at: the newest is listed first, with its date/time and any name you gave it. **Open report** opens the saved HTML report.
+
+**Browse folders** (the default view) works like a folder explorer sorted by size. It starts at C: and lists the biggest folders first, each with its size and a bar showing its share of the folder you are in. **Double-click a folder** to look inside, and click **Up** to go back. **Open in Explorer** opens the selected folder in Windows. The line *(files directly in this folder)* is the space used by files that sit in that folder itself rather than in a subfolder. The numbers come from the chosen storage check, not from the live disk, so they can be a little out of date until you check again.
+
+The **Show** menu also provides Largest folders, Largest files, Cache locations, Folder changes, Application changes, Installed applications, Scan issues and Drive history. Use Filter to search folder names or paths.
 
 Example: to find Python-related usage, choose Cache locations or Largest folders and filter `Python` or `Development`. For old installers, use Largest files and filter `.zip`, `.exe`, or `.msi`. A large file is not necessarily unnecessary.
 
 ### Audit history
 
-(Sidebar: **History**.) Choose **From** and **To** completed snapshots. Click **Compare drives**, **Compare folders** or **Compare apps**. **Baseline to latest** chooses the oldest completed baseline and the newest; **Previous to latest** compares the last two. **All audit runs** shows completed and incomplete runs. Set the label for the To snapshot and click **Save label**; **Clear label** removes the custom name.
+(Sidebar: **History**, an advanced page.) Choose an **Earlier check** and a **Later check**. Click **Compare drives**, **Compare folders** or **Compare apps**. **First vs latest** chooses the oldest finished check and the newest; **Last two checks** compares the two most recent. **List all checks** shows finished and unfinished checks. Type a name for the later check and click **Save name**; **Clear name** removes it.
 
 Label the final setup snapshot `Clean PC - Development Setup Complete`. Keep the initial baseline too. Drive deltas are net changes; parent/child folder totals overlap, and hard links may inflate logical sizes. A missing observation or offline drive is not evidence that files were deleted.
 
 ### Software
 
-(Sidebar: **Apps**.) Enter a Winget package ID in **Package ID**. Click **Package details**, verify publisher and package, then **Install** or **Uninstall**. Optional install folder is a request to the installer, not a guarantee. Leave it blank normally; clear it before uninstalling. **Installed inventory** shows registered applications, **Winget list** displays Winget's list in Activity, and **Install history** opens before/after records.
+(Sidebar: **Apps**.) Type part of an app's name in **App name or ID** and click **Search** to see matching Winget packages and their IDs in Activity. Put the exact ID (for example `Git.Git`) in the box, click **Details**, verify publisher and package, then **Install** or **Uninstall**. The install folder is a request to the installer, not a guarantee. Leave it blank normally; clear it before uninstalling. **Install history** opens the before/after records.
+
+**Installed on this PC** lists your programs (and Microsoft Store apps). Windows built-in apps and system packages are hidden to keep the list readable; tick **Include Windows built-in apps** to see them. **Filter** searches by name. The list is read when you open the page and after each operation.
 
 The current version tracks install/uninstall only, not upgrades or manually executed installers. It does not silently accept agreements. If a package requires interactive input and fails in the dashboard, use the normal terminal or official installer and audit before/after.
 
 ### Cleanup
 
-(Sidebar: **Clean up**.) The top of the page shows how much space the rebuildable dependency folders take (**You could free up to**), and a chart of the largest ones. First run a fresh storage check. Click **Refresh candidates**, select one candidate, and use **Open selected folder** and **Preview selected**. Only use **Delete selected** after closing related applications, confirming lockfiles, and backing up any unique data. It permanently deletes the selected directory, bypassing the Recycle Bin. **Cleanup history** shows recorded actions.
+(Sidebar: **Clean up**.) The page has two parts.
+
+**Everyday junk.** Click **Find junk files**. A read-only scan measures the temporary files in your own Temp folder that are older than 2 days, and the Recycle Bin. A window shows both sizes and what will happen, and nothing is deleted until you click **Clean up**. Files that a program is still using are skipped, never forced. Your documents, pictures, downloads and desktop are never touched. Temporary files do not go to the Recycle Bin. The Recycle Bin is emptied only if you tick *Also empty the Recycle Bin*, which cannot be undone. A record of each clean-up is kept in `Logs\Cleanup`. Only the current user's Temp folder is ever cleaned; Windows' own system temp folder is not touched.
+
+**Project folders that can be rebuilt.** The top of this part shows how much space the rebuildable dependency folders take (**You could free up to**), and a chart of the largest ones. First run a fresh storage check. Click **Refresh list**, select one folder, and use **Open selected folder** and **Preview selected**. Only use **Delete selected** after closing related applications, confirming lockfiles, and backing up any unique data. It permanently deletes the selected directory, bypassing the Recycle Bin. **History** shows recorded actions.
 
 The engine recognizes selected `node_modules`, `.venv` and Unity `Library` directories in approved project roots. It rejects missing dependency definitions, unsafe links, and certain nested paths. pnpm trees commonly contain junctions; refusal is intentional. Do not bypass these safeguards. Cache locations are review-only. It does not detect every leftover or safely clean arbitrary AppData.
 
@@ -154,7 +167,7 @@ The engine recognizes selected `node_modules`, `.venv` and Unity `Library` direc
 |---|---|
 | Scan projects | Read-only. Measures each project and records type (Python, Node.js with npm/pnpm/yarn, .NET, Java, Unity with editor version, Rust, Go, CMake), Git branch and state (changed, untracked, unpushed, stashes, no upstream), and size split into source, dependencies/generated folders and Git history. Results are cached in `Logs\Projects\ProjectIndex.json` |
 | Open folder / Open in VS Code | Opens the selected project |
-| Project details | Shows the full breakdown: each dependency folder and its size, credential/database-like files, links, long paths, last activity |
+| Details | Shows the full breakdown: each dependency folder and its size, credential/database-like files, links, long paths, last activity |
 | New local folder | Creates an empty named folder under C:\Development\ActiveProjects (no framework, no Git) |
 | Restore dependencies | Runs the project's own locked restore: `uv sync --locked` (uv.lock), `pnpm install --frozen-lockfile` (pnpm-lock.yaml) or `npm ci` (package-lock.json). C: projects only. Package scripts can execute code: trusted projects only |
 | Archive to external drive... | Two steps. First a read-only **preflight** shows what will be copied and every warning (uncommitted work, unpushed commits, no remote, credential files, excluded dependencies). Then, after you confirm, every file is copied to a staging folder on D: while computing SHA-256, re-read and verified, and the folder is renamed into `D:\Development\ArchivedProjects`. **The project on C: is not modified** |
@@ -195,7 +208,7 @@ The **Help** tab shows this handbook. Search filters sections that contain every
 | `Configuration`, `Inventory` | Storage configuration (including Settings.json with the registered drive) and original inventory |
 | `App` | The application itself (Git repository). `PC-Control-Center-v1.2.0` is the untouched previous version |
 
-Not yet implemented (see `App\ROADMAP.md`): development package manager, duplicate finder, leftover detector, advanced storage explorer, scheduled audits and audit retention, system & safety center. Do not look for those as buttons in 1.3.0.
+Not yet implemented (see `App\ROADMAP.md`): development package manager, duplicate finder, leftover detector, scheduled audits, system & safety center. Do not look for those as buttons yet. (Folder browsing and old-check tidying arrived in 1.5.0.)
 
 ## 04 · Install, update or uninstall ordinary applications
 
@@ -208,7 +221,7 @@ winget search "VLC" --source winget
 winget show --id VideoLAN.VLC --exact --source winget
 ```
 
-Copy the exact ID returned and verify the publisher. Open PC Control Center → Software, enter `VideoLAN.VLC`, click Package details, then Install. Approve only the intended operation. Watch Activity and check Installed inventory afterward. For important software, run a before/after audit as well; the tracker records net storage changes, not all files an installer wrote.
+Copy the exact ID returned and verify the publisher. Open PC Control Center → Apps, enter `VideoLAN.VLC`, click Details, then Install. Approve only the intended operation. Watch the status bar (Show details opens Activity) and check the Installed on this PC list afterward. For important software, run a before/after audit as well; the tracker records net storage changes, not all files an installer wrote.
 
 ### Terminal alternative
 

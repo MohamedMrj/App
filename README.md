@@ -2,7 +2,7 @@
 
 Personal Windows 11 storage, software and project management. It has a native Windows Forms dashboard over PowerShell 5.1 engines. There is no service, no web server, no Node/Python dependency and no database.
 
-**Version:** 1.4.1. **User guide:** [Docs/Handbook.md](Docs/Handbook.md), also in the app's **Help** tab (F1).
+**Version:** 1.5.0. **User guide:** [Docs/Handbook.md](Docs/Handbook.md), also in the app's **Help** tab (F1).
 
 ## Run
 
@@ -36,7 +36,7 @@ None to install. The app uses components that ship with Windows 11 (Windows Powe
 ## Storage it uses
 
 - Application: about 0.3 MB of code in `App\`.
-- Audits: `Logs\Audits`, about 8 MB per full audit (retention is planned, see ROADMAP.md).
+- Audits: `Logs\Audits`, about 8 MB per full audit. Settings → **Tidy old storage checks** keeps the 10 newest, the first and named ones.
 - Archive records: `Archives\`, one small manifest plus one file list per archived project.
 - Project scan cache: `Logs\Projects\ProjectIndex.json`.
 
