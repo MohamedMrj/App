@@ -82,7 +82,7 @@ Launch it with the desktop shortcut **PC Control Center - Local**. Since 1.4.1 i
 
 ### Finding your way around
 
-The **sidebar** on the left opens each page. It shows the everyday pages by default, in three groups: **Overview** (Home), **Your PC** (Storage, Clean up, Projects, Apps) and **Help and settings** (Help, Settings). The pages for power users (History, Developer, Dev tools, System and Activity) are hidden until you click **Show advanced pages** at the bottom of the sidebar (or tick the same option in Settings). The choice is remembered. Activity is always reachable from **Show details** in the status bar. Each page shows its title and a one-line explanation at the top, with **Refresh** and **Help (F1)** on the right. **Dark mode** / **Light mode** at the bottom of the sidebar switches the theme. Your choice is remembered.
+The **sidebar** on the left opens each page. It shows the everyday pages by default, in three groups: **Overview** (Home), **Your PC** (Storage, Clean up, Projects, Apps, Packages) and **Help and settings** (Help, Settings). The pages for power users (History, Developer, Dev tools, System and Activity) are hidden until you click **Show advanced pages** at the bottom of the sidebar (or tick the same option in Settings). The choice is remembered. Activity is always reachable from **Show details** in the status bar. Each page shows its title and a one-line explanation at the top, with **Refresh** and **Help (F1)** on the right. **Dark mode** / **Light mode** at the bottom of the sidebar switches the theme. Your choice is remembered.
 
 The **status bar** at the bottom shows what is happening. While an operation runs, it shows a moving progress bar, the latest step (for example *Copied 500 of 2000 files*), **Show details** (opens Activity) and **Cancel**. When it finishes, it shows *Done* (green), *Failed* (red) or *Cancelled*. If something fails while you are on another page, a message asks whether to show the details: failures are never silent.
 
@@ -163,6 +163,22 @@ The current version tracks install/uninstall only, not upgrades or manually exec
 
 The engine recognizes selected `node_modules`, `.venv` and Unity `Library` directories in approved project roots. It rejects missing dependency definitions, unsafe links, and certain nested paths. pnpm trees commonly contain junctions; refusal is intentional. Do not bypass these safeguards. Cache locations are review-only. It does not detect every leftover or safely clean arbitrary AppData.
 
+### Packages
+
+(Sidebar: **Packages**.) One list of the libraries and tools installed for coding on this PC, whoever installed them (you, a script or an AI assistant). It is read-only: nothing is installed, changed or removed here, and no package tool is run. The page only reads the folders the tools leave behind, so it is fast and works even if a tool is missing.
+
+| Where it looks | What you see |
+|---|---|
+| Each project under your projects folder (and one folder below it) | Python packages in `.venv`, Node packages in `node_modules` (the project's own dependencies; for pnpm, the top level) |
+| uv tools | Python tools installed with `uv tool`, each in its own environment |
+| uv Python versions | The interpreters uv downloaded |
+| Global npm packages | Both the configured folder and npm's default |
+| VS Code extensions | Every installed extension and version |
+| NuGet | Downloaded .NET packages, with versions |
+
+**Scan packages** reads everything (about a second) and remembers the result. **Filter** searches package and project names. **Type** and the second drop-down narrow the list by ecosystem and by place: *Project*, *Global*, *Tool*, *Editor*, *Cache* or *Interpreter*. **Open folder** opens the selected package's location, and **Copy list** puts the shown rows on the clipboard to paste into a chat or a spreadsheet.
+
+A *Cache* entry is a downloaded copy kept by a package manager. It is not necessarily used by any project. To free that space use **Dev tools, Clean dev caches**. To remove a project's packages, use **Clean up** (rebuildable folders) or delete the project's `.venv` or `node_modules` yourself: the lockfile rebuilds them.
 ### Development
 
 **Dev tools → Measure dev storage** (read-only) measures the size of every known development location: active projects, uv/pip/npm/pnpm/NuGet/Gradle caches, uv Python versions, uv tools, global npm packages, VS Code extensions and Hugging Face models, plus the default Windows locations those tools use when not redirected. It also includes WSL distributions, Docker Desktop data and Unity editors when they exist. The result appears as a table, largest first (Refresh tools brings back the tool list). Links are never followed. Missing folders say *Not present* (not zero). Use it to spot data that ended up outside C:Development. It never deletes anything.

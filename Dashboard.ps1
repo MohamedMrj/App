@@ -13,6 +13,7 @@ $engine = Join-Path $PSScriptRoot 'Engine'
 . "$engine\Scheduled.ps1"
 . "$engine\Setup.ps1"
 . "$engine\Duplicates.ps1"
+. "$engine\Packages.ps1"
 $appVersion = $script:PccVersion
 function Alert([string]$message) { [void][Windows.Forms.MessageBox]::Show($message,'PC Control Center','OK','Information') }
 function Ask([string]$message) { [Windows.Forms.MessageBox]::Show($message,'Confirm operation','YesNo','Warning','Button2') -eq [Windows.Forms.DialogResult]::Yes }
@@ -516,6 +517,20 @@ $appSystem=New-Object Windows.Forms.CheckBox; $appSystem.Text='Include Windows b
 $appInfo=Text-Label '' 9; $appRow.Controls.Add($appInfo)
 $softwareBar.Controls.Add((Text-Label 'Tip: type part of an app name and click Search to find its ID. Installers may ignore the install folder. Nothing is accepted silently: a window may ask you to agree or confirm.' 9))
 $softwareGrid=Grid-New; Tab-Layout $softwareTab $softwareGrid $softwareBar
+# Packages: everything installed for coding projects (read-only inventory)
+$packagesTab=Tab-New 'Packages' 'Packages' 'Libraries and tools installed for your coding projects on this whole PC. Read-only: nothing is installed, changed or removed here.' 0xE7B8 'Packages'; $pkgBar=Panel-Flow 'TopDown'; $pkgBar.WrapContents=$false
+$pkgRow=Panel-Flow; $pkgBar.Controls.Add($pkgRow)
+[void](Primary (Btn $pkgRow 'Scan packages' { Start-PackageScan }))
+$pkgRow.Controls.Add((Text-Label 'Filter'))
+$pkgFilter=Box-Input $pkgRow 200
+$pkgRow.Controls.Add((Text-Label 'Type'))
+$pkgEco=New-Object Windows.Forms.ComboBox; $pkgEco.DropDownStyle='DropDownList'; $pkgEco.Width=130; [void]$pkgEco.Items.AddRange(@('All','Python','Node','VS Code','.NET (NuGet)')); $pkgEco.SelectedIndex=0; $pkgRow.Controls.Add($pkgEco)
+$pkgScope=New-Object Windows.Forms.ComboBox; $pkgScope.DropDownStyle='DropDownList'; $pkgScope.Width=130; [void]$pkgScope.Items.AddRange(@('All places','Project','Global','Tool','Editor','Cache','Interpreter')); $pkgScope.SelectedIndex=0; $pkgRow.Controls.Add($pkgScope)
+[void](Btn $pkgRow 'Open folder' { Open-SelectedPackageFolder } $false)
+[void](Btn $pkgRow 'Copy list' { Copy-PackageList } $false)
+$pkgInfo=Text-Label 'Click Scan packages to read what is installed.' 9; $pkgBar.Controls.Add($pkgInfo)
+$pkgBar.Controls.Add((Text-Label 'Project = inside a project (.venv, node_modules). Global = installed for the whole user. Tool = a uv tool. Cache = downloaded copies kept by a package manager (not necessarily in use).' 9))
+$pkgGrid=Grid-New; Tab-Layout $packagesTab $pkgGrid $pkgBar
 # Cleanup
 $cleanupTab=Tab-New 'Cleanup' 'Clean up' 'Free up space safely. Nothing is deleted until you confirm.' 0xEA99 'Clean up'; $cleanupBar=Panel-Flow 'TopDown'; $cleanupBar.WrapContents=$false
 $junkRow=Panel-Flow; $cleanupBar.Controls.Add($junkRow)
@@ -1588,7 +1603,7 @@ function Start-DevCachePreview {
     $cmd='& '+(Quote-PS (Join-Path $engine 'Dev-Caches.ps1'))
     Start-Task 'Checking developer caches (read-only)' ($cmd+' -Action Preview -ResultFolder __TASK_FOLDER__') {
         param($folder)
-        $plan=@(ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $folder 'DevCaches.json') -Raw))
+        $plan=@(ConvertFrom-JsonArray (Get-Content -LiteralPath (Join-Path $folder 'DevCaches.json') -Raw))
         $ready=@($plan | Where-Object { $_.Status -eq 'Ready' -and [long]$_.Bytes -ge 1MB })
         if(-not $ready.Count){ Alert 'No developer cache is large enough to be worth cleaning (or the tools are not installed).'; return }
         $lines=@(foreach($p in $ready){ "{0}:  {1}`r`n    runs:  {2}`r`n    {3}" -f $p.Name,(Format-Size ([long]$p.Bytes)),$p.Command,$p.Note })
@@ -1598,7 +1613,7 @@ function Start-DevCachePreview {
         $ids=(@($ready | ForEach-Object { $_.Id }) -join ',')
         Start-Task 'Cleaning developer caches' ($cmd+' -Action Clean -Ids '+$ids+' -ResultFolder __TASK_FOLDER__') {
             param($f2)
-            $r=@(ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $f2 'DevCachesResult.json') -Raw))
+            $r=@(ConvertFrom-JsonArray (Get-Content -LiteralPath (Join-Path $f2 'DevCachesResult.json') -Raw))
             $freed=[long]0; foreach($x in $r){ $freed+=[long]$x.FreedBytes }
             Alert "Done. You freed about $(Format-Size $freed)."
         } 'Cancelling is safe. Each tool finishes or stops on its own.' $true
@@ -1608,7 +1623,7 @@ function Start-DevCachePreview {
 function Start-HealthCheck {
     Start-Task 'Checking system health (read-only)' ('& '+(Quote-PS (Join-Path $engine 'Check-System.ps1'))+' -ResultFolder __TASK_FOLDER__') {
         param($folder)
-        $rows=@(ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $folder 'SystemHealth.json') -Raw))
+        $rows=@(ConvertFrom-JsonArray (Get-Content -LiteralPath (Join-Path $folder 'SystemHealth.json') -Raw))
         $main=@($rows | Where-Object { $_.Status -ne 'Info' })
         $bad=@($main | Where-Object { $_.Status -eq 'Attention' }).Count; $warn=@($main | Where-Object { $_.Status -eq 'Warning' }).Count
         $head=if($bad){"$bad thing(s) need attention."}elseif($warn){"$warn thing(s) are worth a look."}else{'Everything that could be checked looks fine.'}
@@ -1719,7 +1734,7 @@ function Set-DevStorageGrid($data) {
 function Start-DevStorageReport {
     Start-Task 'Measuring development storage (read-only)' ('& '+(Quote-PS (Join-Path $engine 'Dev-Storage.ps1'))+' -ResultFolder __TASK_FOLDER__') {
         param($folder)
-        Set-DevStorageGrid (ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $folder 'DevStorage.json') -Raw))
+        Set-DevStorageGrid (ConvertFrom-JsonArray (Get-Content -LiteralPath (Join-Path $folder 'DevStorage.json') -Raw))
     } '' $true
 }
 # Standing instructions for AI coding agents, with this PC's development folder filled in.
@@ -1727,6 +1742,47 @@ function Copy-AiInstructions {
     $text=Get-AiInstructions (Get-PccSettings).DevRoot
     [Windows.Forms.Clipboard]::SetText($text)
     Alert "Copied. Paste it into your AI assistant's project rules, global instructions or the start of a new project.`r`n`r`nIt tells the assistant to keep projects under your development folder, use uv and pnpm, install nothing globally, and hand app installs to you (Apps page) so everything stays visible here."
+}
+# ---- Packages page ----------------------------------------------------------------
+$script:pkgCache=$null
+function Get-PackageCachePath { Join-Path $root 'Logs\Packages\Packages.json' }
+function Load-PackageCache {
+    $p=Get-PackageCachePath
+    if(Test-Path -LiteralPath $p){ try{ $script:pkgCache=@(ConvertFrom-JsonArray (Get-Content -LiteralPath $p -Raw)); Show-Packages }catch{ } }
+}
+function Show-Packages {
+    if($null -eq $script:pkgCache){ return }
+    $term=$pkgFilter.Text.Trim(); $eco=[string]$pkgEco.SelectedItem; $scope=[string]$pkgScope.SelectedItem
+    $rows=@(foreach($r in $script:pkgCache){
+        if($eco -ne 'All' -and [string]$r.Ecosystem -ne $eco){ continue }
+        if($scope -ne 'All places' -and [string]$r.Scope -ne $scope){ continue }
+        if($term -and ([string]$r.Name).IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -lt 0 -and ([string]$r.Owner).IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -lt 0){ continue }
+        $r
+    })
+    $rows=@($rows | Sort-Object { [string]$_.Ecosystem },{ [string]$_.Name })
+    Fill-Grid $pkgGrid $rows @('Name','Version','Ecosystem','Scope','Owner','Location') 3000
+    $by=@($script:pkgCache | Group-Object { [string]$_.Ecosystem } | Sort-Object Count -Descending | ForEach-Object { "$($_.Name) $($_.Count)" })
+    $pkgInfo.Text="$($rows.Count) shown of $(@($script:pkgCache).Count) found  |  $($by -join ',  ')"
+}
+function Start-PackageScan {
+    Start-Task 'Reading installed packages (read-only)' ('& '+(Quote-PS (Join-Path $engine 'List-Packages.ps1'))+' -ResultFolder __TASK_FOLDER__') {
+        param($folder)
+        $dir=Split-Path -Parent (Get-PackageCachePath); New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $folder 'Packages.json') -Destination (Get-PackageCachePath) -Force
+        $script:pkgCache=@(ConvertFrom-JsonArray (Get-Content -LiteralPath (Get-PackageCachePath) -Raw))
+        Show-Packages
+    } '' $true
+}
+function Open-SelectedPackageFolder {
+    if($pkgGrid.SelectedRows.Count -ne 1){ throw 'Select one package first.' }
+    Open-Local ([string]$pkgGrid.SelectedRows[0].Cells['Location'].Value)
+}
+function Copy-PackageList {
+    if($pkgGrid.Rows.Count -eq 0){ throw 'Nothing to copy yet. Click Scan packages first.' }
+    $lines=@('Name'+"`t"+'Version'+"`t"+'Ecosystem'+"`t"+'Scope'+"`t"+'Owner')
+    foreach($row in $pkgGrid.Rows){ $lines+=((@('Name','Version','Ecosystem','Scope','Owner') | ForEach-Object { [string]$row.Cells[$_].Value }) -join "`t") }
+    [Windows.Forms.Clipboard]::SetText($lines -join "`r`n")
+    Set-Status "Copied $($pkgGrid.Rows.Count) package(s) to the clipboard (tab-separated; paste into Excel or a chat)."
 }
 function Cleanup-Action([bool]$apply){
     $path=Selected-Candidate
@@ -1838,6 +1894,10 @@ function New-Shortcut {
     Alert "Desktop shortcut ready: $(Split-Path -Leaf $path). The external drive is optional."
 }
 # Wire events only after controls and functions exist.
+$pkgFilter.Add_TextChanged({ try{ Show-Packages }catch{ Set-Status $_.Exception.Message 'warn' } })
+$pkgEco.Add_SelectedIndexChanged({ try{ Show-Packages }catch{ Set-Status $_.Exception.Message 'warn' } })
+$pkgScope.Add_SelectedIndexChanged({ try{ Show-Packages }catch{ Set-Status $_.Exception.Message 'warn' } })
+$tabs.Add_SelectedIndexChanged({ try{ if($tabs.SelectedTab -eq $packagesTab -and $null -eq $script:pkgCache){ Load-PackageCache; if($null -eq $script:pkgCache -and -not $env:PCC_SMOKE_RESULT){ Start-PackageScan } } }catch{ } })
 $appFilter.Add_TextChanged({ try{ Show-Apps }catch{ Set-Status $_.Exception.Message 'warn' } })
 $appSystem.Add_CheckedChanged({ try{ Show-Apps }catch{ Set-Status $_.Exception.Message 'warn' } })
 $reportPick.Add_SelectedIndexChanged({
@@ -1899,7 +1959,7 @@ $timer.Add_Tick({
 })
 $form.Add_FormClosing({param($sender,$eventArgs) if($null -ne $script:task -and -not $script:task.Elevated){$eventArgs.Cancel=$true;Alert 'Something is still running. Wait until it finishes, or click Cancel in the bar at the bottom.'}})
 $form.Add_KeyDown({param($sender,$e) if($e.KeyCode -eq 'F1'){ $e.Handled=$true; try{ Show-ContextHelp }catch{ $status.Text=$_.Exception.Message } } })
-Build-Nav @(@{Section='Overview'},'Home',@{Section='Your PC'},'Storage & reports','Cleanup','Projects','Software',@{Section='Help and settings'},'Help','Settings',@{Section='Advanced';Advanced=$true},'Audit history','Development','Dev tools','System','Activity')
+Build-Nav @(@{Section='Overview'},'Home',@{Section='Your PC'},'Storage & reports','Cleanup','Projects','Software','Packages',@{Section='Help and settings'},'Help','Settings',@{Section='Advanced';Advanced=$true},'Audit history','Development','Dev tools','System','Activity')
 Apply-AppTheme
 Set-AdvancedMode ([bool]((Get-PccSettings).ShowAdvanced)) $false
 $tabs.SelectedTab=$homeTab; Update-Nav
@@ -1962,6 +2022,7 @@ if($env:PCC_SMOKE_RESULT){
         }
         try{ $tabs.SelectedTab=$helpTab; Show-Help 'Projects'; $lines.Add("HELPTEXT $($script:helpCurrent.Title) chars=$($helpView.TextLength) commands=$($helpCmds.Items.Count)") }catch{ $lines.Add("HELPTEXT FAIL $($_.Exception.Message)") }
         try{ Set-DevStorageGrid @([pscustomobject]@{Name='A'; Kind='Cache'; Bytes=5GB; Files=3; Exists=$true; Status='Measured'; Path='C:\x'},[pscustomobject]@{Name='B'; Kind='WSL'; Bytes=0; Files=0; Exists=$false; Status='Not present'; Path='C:\y'}); $lines.Add("DEVSTORAGE OK rows=$($devToolsGrid.Rows.Count) first=$($devToolsGrid.Rows[0].Cells['Name'].Value) size=$($devToolsGrid.Rows[0].Cells['Size'].Value)"); Refresh-DevTools }catch{ $lines.Add("DEVSTORAGE FAIL $($_.Exception.Message)") }
+        try{ $script:pkgCache=@([pscustomobject]@{Ecosystem='Python';Name='requests';Version='2.32.0';Scope='Project';Owner='demo';Location='C:\x'},[pscustomobject]@{Ecosystem='Node';Name='@types/node';Version='20.1.0';Scope='Global';Owner='npm global';Location='C:\y'}); $tabs.SelectedTab=$packagesTab; [Windows.Forms.Application]::DoEvents(); Show-Packages; $pkgFilter.Text='req'; $lines.Add("PACKAGES OK rows=$($pkgGrid.Rows.Count) info=$($pkgInfo.Text)"); $pkgFilter.Text=''; $pkgEco.SelectedItem='Node'; $lines.Add("PACKAGES FILTER rows=$($pkgGrid.Rows.Count)"); $pkgEco.SelectedIndex=0; $script:pkgCache=$null }catch{ $lines.Add("PACKAGES FAIL $($_.Exception.Message)") }
         if($env:PCC_SMOKE_DIALOG_DIR){
             # Test hook: show each dialog, capture it after a moment, close it with Cancel (nothing is changed).
             $script:dlgTimer=New-Object Windows.Forms.Timer; $script:dlgTimer.Interval=700

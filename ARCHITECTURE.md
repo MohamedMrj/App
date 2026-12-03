@@ -18,6 +18,7 @@
 | `Engine\Projects.ps1` | Project discovery, type/Git/size analysis, verified archive, guarded removal, verified restore |
 | `Engine\Project-Manager.ps1` | CLI entry for project actions (used by the worker; usable from a terminal) |
 | `Engine\Junk.ps1`, `Engine\Clean-Junk.ps1` | Everyday junk: current user's Temp folder (age limit, links never followed, files in use skipped) and the Recycle Bin. `Clean-Junk.ps1` is the worker entry point (Preview / Clean) |
+| `Engine\Packages.ps1`, `Engine\List-Packages.ps1` | Read-only package inventory (dist-info, package.json, extension and NuGet folders); never runs a package tool |
 | `Engine\Help.ps1` | Parses `Docs\Handbook.md` into sections and commands; maps tabs to topics |
 | `Engine\Audit-PC.ps1` | Read-only storage audit (full, or `-LocalOnly` for C: only) |
 | `Engine\Cleanup-PC.ps1` | Guarded deletion of one regeneratable dependency folder |
@@ -69,7 +70,7 @@ Restore               -> archive vs manifest listing -> Copy-TreeVerified (hash 
 
 ## Windows PowerShell 5.1 pitfalls (do not reintroduce)
 
-1. `ConvertFrom-Json` may return an array as one object: enumerate with `foreach` (`Read-SnapshotRows`).
+1. `ConvertFrom-Json` may return an array as one object: enumerate with `foreach` (`Read-SnapshotRows`, `ConvertFrom-JsonArray`).
 2. Redirected progress/information streams arrive as CLIXML on stderr: filter progress-only CLIXML and keep everything else (`Read-TaskErrors`).
 3. `Process.ExitCode` is sometimes unavailable: use the explicit completion marker.
 4. `@($obj.GenericListProperty)` and enumerating nested hashtable keys inside compiled functions can throw *"Argument types do not match"*: use `.ToArray()` and lists of records.

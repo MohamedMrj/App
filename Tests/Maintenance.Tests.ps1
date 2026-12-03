@@ -553,3 +553,68 @@ Describe 'AI instructions (1.6.0)' {
     }
     $env:LOCALAPPDATA = $realLocal
 }
+
+Describe 'JSON arrays (1.6.0)' {
+    $realLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"
+    It 'returns a flat array for zero, one and many rows' {
+        $f = Join-Path $TestDrive 'rows.json'
+        Save-Json @() $f; @(ConvertFrom-JsonArray (Get-Content -LiteralPath $f -Raw)).Count | Should Be 0
+        Save-Json @([pscustomobject]@{ A = 1 }) $f; @(ConvertFrom-JsonArray (Get-Content -LiteralPath $f -Raw)).Count | Should Be 1
+        Save-Json @([pscustomobject]@{ A = 1 }, [pscustomobject]@{ A = 2 }, [pscustomobject]@{ A = 3 }) $f
+        $r = @(ConvertFrom-JsonArray (Get-Content -LiteralPath $f -Raw))
+        $r.Count | Should Be 3; $r[2].A | Should Be 3
+    }
+    It 'treats empty text as no rows' { @(ConvertFrom-JsonArray '').Count | Should Be 0 }
+    $env:LOCALAPPDATA = $realLocal
+}
+
+Describe 'Package inventory (1.6.0, read only)' {
+    . "$engine\Common.ps1"
+    . "$engine\Packages.ps1"
+    $base = Join-Path $TestDrive 'pk'
+    $proj = "$base\Projects\demo"; $dev = "$base\Dev"; $user = "$base\User"
+    # Python project env (one level below the project folder, like a grouped project)
+    $site = "$proj\app\.venv\Lib\site-packages"
+    New-Item -ItemType Directory -Path "$site\requests-2.32.0.dist-info", "$site\typing_extensions-4.12.2.dist-info", "$site\requests", "$site\foo-1.0.egg-info" -Force | Out-Null
+    # Node project: plain, scoped, with package.json, a dot folder and a folder without package.json
+    $nm = "$proj\node_modules"
+    New-Item -ItemType Directory -Path "$nm\left-pad", "$nm\@types\node", "$nm\.bin", "$nm\nojson" -Force | Out-Null
+    [IO.File]::WriteAllText("$nm\left-pad\package.json", '{"name":"left-pad","version":"1.3.0"}')
+    [IO.File]::WriteAllText("$nm\@types\node\package.json", '{"name":"@types/node","version":"20.1.0"}')
+    # uv tool, interpreter, extension, nuget
+    New-Item -ItemType Directory -Path "$dev\Environments\uv-tools\ruff\Lib\site-packages\ruff-0.5.0.dist-info", "$dev\SDKs\Python\cpython-3.12.4-windows-x86_64-none", "$user\.vscode\extensions\ms-python.python-2026.10.0-win32-x64", "$user\.nuget\packages\newtonsoft.json\13.0.3" -Force | Out-Null
+    $rows = @(Get-PackageInventory -ProjectRoots @("$base\Projects") -DevRoot $dev -UserProfile $user -AppData "$base\nowhere" -LocalAppData "$base\nowhere")
+    It 'reads Python packages from dist-info folders, with name and version, ignoring egg-info and plain folders' {
+        $py = @($rows | Where-Object { $_.Scope -eq 'Project' -and $_.Ecosystem -eq 'Python' })
+        (@($py | ForEach-Object { $_.Name + ' ' + $_.Version } | Sort-Object) -join ',') | Should Be 'requests 2.32.0,typing_extensions 4.12.2'
+        $py[0].Owner | Should Be 'demo\app'
+    }
+    It 'reads Node packages including scoped ones, skipping dot folders, and tolerates a missing package.json' {
+        $nd = @($rows | Where-Object { $_.Ecosystem -eq 'Node' })
+        (@($nd | ForEach-Object { $_.Name } | Sort-Object) -join ',') | Should Be '@types/node,left-pad,nojson'
+        (@($nd | Where-Object { $_.Name -eq 'left-pad' })[0]).Version | Should Be '1.3.0'
+        (@($nd | Where-Object { $_.Name -eq 'nojson' })[0]).Version | Should Be ''
+    }
+    It 'finds uv tools, interpreters, VS Code extensions and NuGet packages' {
+        (@($rows | Where-Object { $_.Scope -eq 'Tool' })[0]).Name | Should Be 'ruff'
+        (@($rows | Where-Object { $_.Scope -eq 'Interpreter' })[0]).Version | Should Be '3.12.4'
+        $x = @($rows | Where-Object { $_.Ecosystem -eq 'VS Code' })[0]; $x.Name | Should Be 'ms-python.python'; $x.Version | Should Be '2026.10.0'
+        $n = @($rows | Where-Object { $_.Ecosystem -eq '.NET (NuGet)' })[0]; $n.Name | Should Be 'newtonsoft.json'; $n.Version | Should Be '13.0.3'
+    }
+    It 'parses extension and dist-info folder names' {
+        (ConvertFrom-ExtensionFolder 'anthropic.claude-code-2.1.335-win32-x64').Id | Should Be 'anthropic.claude-code'
+        (ConvertFrom-ExtensionFolder 'ms-python.vscode-pylance-2026.4.1').Version | Should Be '2026.4.1'
+        ConvertFrom-ExtensionFolder 'extensions.json' | Should BeNullOrEmpty
+        (ConvertFrom-DistInfoName 'typing_extensions-4.12.2.dist-info').Name | Should Be 'typing_extensions'
+    }
+    It 'never throws when nothing is installed, and changes nothing' {
+        { Get-PackageInventory -ProjectRoots @('Z:\none') -DevRoot 'Z:\dev' -UserProfile 'Z:\u' -AppData 'Z:\a' -LocalAppData 'Z:\l' | Out-Null } | Should Not Throw
+        Test-Path "$nm\left-pad\package.json" | Should Be $true
+    }
+    It 'contains no command that runs a package tool or changes files' {
+        $src = Get-Content -LiteralPath "$engine\Packages.ps1" -Raw
+        $src | Should Not Match 'Start-Process|Invoke-Expression|& (pip|npm|uv|pnpm)|Remove-Item|Set-Content|WriteAll|New-Item'
+    }
+}

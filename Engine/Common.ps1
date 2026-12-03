@@ -337,3 +337,12 @@ function Remove-AuditRuns($Plan,[string]$AuditRoot) {
     }
     [pscustomobject]@{ Removed = $removed; Bytes = $bytes }
 }
+
+# ConvertFrom-Json in Windows PowerShell 5.1 may hand back a top-level JSON array as ONE object.
+# This emits the rows themselves, so @(ConvertFrom-JsonArray $text) is always a flat array
+# (empty for empty input).
+function ConvertFrom-JsonArray([string]$Text) {
+    if ([string]::IsNullOrWhiteSpace($Text)) { return }
+    $d = ConvertFrom-Json -InputObject $Text
+    foreach ($r in $d) { $r }
+}
