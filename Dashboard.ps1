@@ -509,6 +509,7 @@ $location=Box-Input $locRow 300
 [void](Btn $locRow 'Install history' { Open-Local (Join-Path $root 'Logs\Installations') } $false)
 $appRow=Panel-Flow; $softwareBar.Controls.Add($appRow)
 $appRow.Controls.Add((Text-Label 'Installed on this PC' 11 $true))
+[void](Btn $appRow 'Find leftovers' { Start-LeftoverScan })
 $appRow.Controls.Add((Text-Label 'Filter'))
 $appFilter=Box-Input $appRow 220
 $appSystem=New-Object Windows.Forms.CheckBox; $appSystem.Text='Include Windows built-in apps'; $appSystem.AutoSize=$true; $appSystem.Margin=New-Object Windows.Forms.Padding(10,12,4,4); $appRow.Controls.Add($appSystem)
@@ -1687,6 +1688,19 @@ function Start-DuplicateScan {
             $r=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $f2 'DuplicatesResult.json') -Raw)
             Alert "Done. $([long]$r.Moved) file(s) moved to the Recycle Bin (about $(Format-Size ([long]$r.FreedBytes))).`r`n`r`nLeft alone because they changed or were unsafe: $([long]$r.Refused).`r`nSpace is freed when you empty the Recycle Bin."
         } 'Cancelling is safe. Files already moved can be restored from the Recycle Bin.' $true
+    } '' $true
+}
+# ---- Leftovers (report only) ---------------------------------------------------
+function Start-LeftoverScan {
+    Start-Task 'Looking for leftover folders (report only)' ('& '+(Quote-PS (Join-Path $engine 'Find-Leftovers.ps1'))+' -ResultFolder __TASK_FOLDER__') {
+        param($folder)
+        $d=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $folder 'Leftovers.json') -Raw)
+        $rows=@($d.Rows)
+        if(-not $rows.Count){ Alert "No leftover folders found.`r`n`r`nEvery folder in Program Files, AppData and ProgramData is either used by an installed program, belongs to Windows or a hardware vendor, or is small or recently used."; return }
+        $total=[long]0; foreach($r in $rows){ $total+=[long]$r.Bytes }
+        $lines=@(foreach($r in $rows){ "[{0}]  {1}   {2}`r`n    {3}`r`n    {4}" -f $r.Confidence,(Format-Size ([long]$r.Bytes)),$r.Path,$r.Where,$r.Reason })
+        $text=(@("$($rows.Count) folder(s), about $(Format-Size $total) in total, that no installed program accounts for.",'','These are QUESTIONS, not verdicts. This tool never deletes anything here.','High = an earlier inventory listed a program with this name that is no longer installed.','Medium = no match, 5 MB or more, untouched for 180+ days.','','Before removing anything yourself: open the folder, look at what is inside, and make sure it is not data you still need (saved games, settings, licences).','',($lines -join "`r`n`r`n"))) -join "`r`n"
+        [void](Show-TextDialog 'Possible leftover folders' $text 'Close' '')
     } '' $true
 }
 function Cleanup-Action([bool]$apply){

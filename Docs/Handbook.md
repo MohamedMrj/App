@@ -146,6 +146,7 @@ Label the final setup snapshot `Clean PC - Development Setup Complete`. Keep the
 (Sidebar: **Apps**.) Type part of an app's name in **App name or ID** and click **Search** to see matching Winget packages and their IDs in Activity. Put the exact ID (for example `Git.Git`) in the box, click **Details**, verify publisher and package, then **Install** or **Uninstall**. The install folder is a request to the installer, not a guarantee. Leave it blank normally; clear it before uninstalling. **Install history** opens the before/after records.
 
 **Installed on this PC** lists your programs (and Microsoft Store apps). Windows built-in apps and system packages are hidden to keep the list readable; tick **Include Windows built-in apps** to see them. **Filter** searches by name. The list is read when you open the page and after each operation.
+**Find leftovers** (Apps page) is a report. It lists folders in Program Files, AppData and ProgramData that no installed program accounts for, with the reason: *High* means an earlier inventory listed a program with that name that is no longer installed; *Medium* means nothing matches, the folder is 5 MB or more and nothing in it changed for 180+ days. The tool never deletes anything. Look inside a folder before you remove it yourself: it may hold saved games, settings or licences. Windows and hardware-vendor folders are never listed.
 
 The current version tracks install/uninstall only, not upgrades or manually executed installers. It does not silently accept agreements. If a package requires interactive input and fails in the dashboard, use the normal terminal or official installer and audit before/after.
 
@@ -218,7 +219,7 @@ The **Help** tab shows this handbook. Search filters sections that contain every
 | `Configuration`, `Inventory` | Storage configuration (including Settings.json with the registered drive) and original inventory |
 | `App` | The application itself (Git repository). `PC-Control-Center-v1.2.0` is the untouched previous version |
 
-Not yet implemented (see `App\ROADMAP.md`): development package manager, duplicate finder, leftover detector, scheduled audits, system & safety center. Do not look for those as buttons yet. (Folder browsing and old-check tidying arrived in 1.5.0.)
+Not yet implemented (see `App\ROADMAP.md`): full development package manager and full scheduled scans. Dev storage, cache clean-up, duplicate finder, health check, automatic quick checks and the report-only leftover finder exist since 1.6.0.
 
 ## 04 · Install, update or uninstall ordinary applications
 

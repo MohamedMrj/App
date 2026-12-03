@@ -432,3 +432,56 @@ Describe 'Duplicate keep rules (1.6.0)' {
         Test-Path "$root\a\f.bin" | Should Be $false
     }
 }
+
+Describe 'Leftover detector (1.6.0, report only)' {
+    . "$engine\Common.ps1"
+    . "$engine\Leftovers.ps1"
+    $installed = @(
+        [pscustomobject]@{ Name = 'Visual Studio Code'; Publisher = 'Microsoft Corporation'; Paths = @('C:\Users\x\AppData\Local\Programs\Microsoft VS Code\Code.exe') },
+        [pscustomobject]@{ Name = 'Steam'; Publisher = 'Valve'; Paths = @() },
+        [pscustomobject]@{ Name = 'Obscure Tool'; Publisher = ''; Paths = @('D:\Tools\Weird\tool.exe') }
+    )
+    It 'recognises folders of installed programs by name, publisher and path' {
+        Test-FolderInstalled 'Steam' 'C:\Program Files (x86)\Steam' $installed | Should Be $true
+        Test-FolderInstalled 'Valve' 'C:\ProgramData\Valve' $installed | Should Be $true
+        Test-FolderInstalled 'Weird' 'D:\Tools\Weird' $installed | Should Be $true
+    }
+    It 'does not recognise an unrelated folder, and never judges very short names' {
+        Test-FolderInstalled 'OldGameStudio' 'C:\ProgramData\OldGameStudio' $installed | Should Be $false
+        Test-FolderInstalled 'ab' 'C:\ProgramData\ab' $installed | Should Be $true
+    }
+    It 'a path that only shares a name prefix does not count as inside' {
+        Test-FolderInstalled 'Wei' 'D:\Tools\Wei' @([pscustomobject]@{ Name = 'Zzz'; Publisher = ''; Paths = @('D:\Tools\Weird\tool.exe') }) | Should Be $false
+    }
+    It 'matches a folder to a program seen earlier' {
+        Get-PreviousMatch 'OldGameStudio' @('Old Game Studio Launcher', 'Steam') $installed | Should Be 'Old Game Studio Launcher'
+        Get-PreviousMatch 'Unrelated' @('Old Game Studio Launcher') $installed | Should Be ''
+    }
+    $root = Join-Path $TestDrive 'AppData'
+    foreach ($n in 'OldGameStudio', 'BigIdle', 'BigRecent', 'SmallIdle', 'Steam', 'Microsoft') { New-Item -ItemType Directory -Path (Join-Path $root $n) -Force | Out-Null }
+    function Write-Sized($name, $bytes, $daysOld) { $f = Join-Path $root "$name\data.bin"; [IO.File]::WriteAllBytes($f, (New-Object byte[] $bytes)); (Get-Item $f).LastWriteTime = (Get-Date).AddDays(-$daysOld) }
+    Write-Sized 'OldGameStudio' 1000 5       # small and recent, but an earlier inventory knew it
+    Write-Sized 'BigIdle' 6MB 400
+    Write-Sized 'BigRecent' 6MB 3
+    Write-Sized 'SmallIdle' 1000 400
+    Write-Sized 'Steam' 6MB 400
+    Write-Sized 'Microsoft' 6MB 400
+    $rows = @(Find-LeftoverCandidates -Roots @([pscustomobject]@{ Path = $root; Kind = 'Test' }) -Installed $installed -PreviousNames @('Old Game Studio') )
+    It 'reports High for a program seen earlier and Medium for big, idle, unmatched folders only' {
+        $byName = @{}; foreach ($r in $rows) { $byName[$r.Name] = $r.Confidence }
+        $byName['OldGameStudio'] | Should Be 'High'
+        $byName['BigIdle'] | Should Be 'Medium'
+        $byName.ContainsKey('BigRecent') | Should Be $false
+        $byName.ContainsKey('SmallIdle') | Should Be $false
+        $byName.ContainsKey('Steam') | Should Be $false
+        $byName.ContainsKey('Microsoft') | Should Be $false
+    }
+    It 'gives every candidate a reason and changes nothing' {
+        foreach ($r in $rows) { $r.Reason | Should Not BeNullOrEmpty }
+        Test-Path (Join-Path $root 'BigIdle\data.bin') | Should Be $true
+    }
+    It 'contains no delete code at all' {
+        $src = Get-Content -LiteralPath "$engine\Leftovers.ps1" -Raw
+        $src | Should Not Match 'Remove-Item|\.Delete\(|rmdir|rd /s|Remove-TreeNoFollow'
+    }
+}
