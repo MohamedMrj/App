@@ -165,7 +165,7 @@ The engine recognizes selected `node_modules`, `.venv` and Unity `Library` direc
 
 ### Packages
 
-(Sidebar: **Packages**.) One list of the libraries and tools installed for coding on this PC, whoever installed them (you, a script or an AI assistant). It is read-only: nothing is installed, changed or removed here, and no package tool is run. The page only reads the folders the tools leave behind, so it is fast and works even if a tool is missing.
+(Sidebar: **Packages**.) One list of the libraries and tools installed for coding on this PC, whoever installed them (you, a script or an AI assistant). Looking is read-only: the scan only reads the folders the tools leave behind, runs no package tool, and works even if a tool is missing. Changing a package is a separate, deliberate step (**Update** and **Uninstall**, below).
 
 | Where it looks | What you see |
 |---|---|
@@ -184,6 +184,17 @@ The engine recognizes selected `node_modules`, `.venv` and Unity `Library` direc
 **Who uses it** lists every project or tool that has the selected package, with its version. **Status** flags a package that is installed at several versions: *Older: newest on this PC is 2.32.0* or *Newest of 3 versions*. This compares only versions already found on this PC, so it works offline and never asks the internet; caches and interpreters are not compared because they keep several versions on purpose. **Check online (optional)** is the only button that uses the network: after you confirm, it sends just the package name to pypi.org or registry.npmjs.org (Python and Node only) and tells you the newest published version. It never installs or updates anything.
 
 **Measure size** measures the selected package in every place it is installed, on demand, so the scan stays fast. Links are not followed. A size starting with *>=* is a lower bound (the folder was very large, or a Python package's library files could not be located). *Link* means a pnpm link into the shared store, whose files are stored once for all projects.
+
+**Update** and **Uninstall** change the selected package through the tool that owns it. You always get a preview first: what will happen, the exact command, the folder it runs in and warnings. Uninstall also asks you to type the package name. The app never deletes package files itself; the tool does, and afterwards the app re-reads the folder and tells you what really happened: *Succeeded*, *Unchanged* (already newest) or *Failed* (a tool that says "done" while the package is still there counts as failed). The list is then refreshed.
+
+| Package | What runs |
+|---|---|
+| Python in a project `.venv` | `uv pip install --upgrade` / `uv pip uninstall` for that environment only. The project's own dependency list is not edited, so edit it too if the change should last |
+| uv tool or pipx app | `uv tool upgrade` / `uv tool uninstall`, or `pipx upgrade` / `pipx uninstall`, for the whole tool (select the row named like the tool) |
+| Node in a project | `pnpm update` / `pnpm remove` (pnpm-lock.yaml) or `npm update` / `npm uninstall` (package-lock.json), only for packages listed in package.json. This edits package.json and the lockfile, so it stops if those have uncommitted changes in Git |
+| Global npm | `npm update -g` / `npm uninstall -g` (npm and corepack themselves are excluded) |
+
+Not offered: VS Code extensions (use VS Code), caches (use Clean dev caches), Python versions, pip --user, conda and system Python (the right Python cannot be determined safely), and packages that only exist because another package needs them. Update uses the internet through the tool, so it only happens after you confirm.
 
 A *Cache* entry is a downloaded copy kept by a package manager. It is not necessarily used by any project. To free that space use **Dev tools, Clean dev caches**. To remove a project's packages, use **Clean up** (rebuildable folders) or delete the project's `.venv` or `node_modules` yourself: the lockfile rebuilds them.
 ### Development

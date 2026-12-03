@@ -15,6 +15,8 @@ $engine = Join-Path $PSScriptRoot 'Engine'
 . "$engine\Duplicates.ps1"
 . "$engine\Packages.ps1"
 . "$engine\PackagesOnline.ps1"
+. "$engine\DevCaches.ps1"
+. "$engine\PackageActions.ps1"
 $appVersion = $script:PccVersion
 function Alert([string]$message) { [void][Windows.Forms.MessageBox]::Show($message,'PC Control Center','OK','Information') }
 function Ask([string]$message) { [Windows.Forms.MessageBox]::Show($message,'Confirm operation','YesNo','Warning','Button2') -eq [Windows.Forms.DialogResult]::Yes }
@@ -519,7 +521,7 @@ $appInfo=Text-Label '' 9; $appRow.Controls.Add($appInfo)
 $softwareBar.Controls.Add((Text-Label 'Tip: type part of an app name and click Search to find its ID. Installers may ignore the install folder. Nothing is accepted silently: a window may ask you to agree or confirm.' 9))
 $softwareGrid=Grid-New; Tab-Layout $softwareTab $softwareGrid $softwareBar
 # Packages: everything installed for coding projects (read-only inventory)
-$packagesTab=Tab-New 'Packages' 'Packages' 'Libraries and tools installed for your coding projects on this whole PC. Read-only: nothing is installed, changed or removed here.' 0xE7B8 'Packages'; $pkgBar=Panel-Flow 'TopDown'; $pkgBar.WrapContents=$false
+$packagesTab=Tab-New 'Packages' 'Packages' 'Libraries and tools installed for your coding projects on this whole PC. Looking is read-only. Update and Uninstall use the package''s own tool, show a preview and ask first.' 0xE7B8 'Packages'; $pkgBar=Panel-Flow 'TopDown'; $pkgBar.WrapContents=$false
 $pkgRow=Panel-Flow; $pkgBar.Controls.Add($pkgRow)
 [void](Primary (Btn $pkgRow 'Scan packages' { Start-PackageScan }))
 $pkgRow.Controls.Add((Text-Label 'Filter'))
@@ -532,6 +534,8 @@ $pkgRow2=Panel-Flow; $pkgBar.Controls.Add($pkgRow2)
 [void](Btn $pkgRow2 'Who uses it' { Show-PackageUsers } $false)
 [void](Btn $pkgRow2 'Measure size' { Measure-SelectedPackage } $false)
 [void](Btn $pkgRow2 'Check online (optional)' { Check-PackageOnline } $false)
+[void](Btn $pkgRow2 'Update' { Start-PackageAction 'Update' } $true)
+[void](Btn $pkgRow2 'Uninstall' { Start-PackageAction 'Uninstall' } $true)
 [void](Btn $pkgRow2 'Open folder' { Open-SelectedPackageFolder } $false)
 [void](Btn $pkgRow2 'Copy list' { Copy-PackageList } $false)
 $pkgInfo=Text-Label 'Click Scan packages to read what is installed.' 9; $pkgBar.Controls.Add($pkgInfo)
@@ -1795,7 +1799,7 @@ function Open-SelectedPackageFolder {
 function Get-SelectedPackageRow {
     if($pkgGrid.SelectedRows.Count -ne 1){ throw 'Select one package first.' }
     $c=$pkgGrid.SelectedRows[0].Cells
-    [pscustomobject]@{ Ecosystem=[string]$c['Ecosystem'].Value; Name=[string]$c['Name'].Value; Version=[string]$c['Version'].Value; Scope=[string]$c['Scope'].Value; Owner=[string]$c['Owner'].Value; Folder=[string]$c['Folder'].Value }
+    [pscustomobject]@{ Ecosystem=[string]$c['Ecosystem'].Value; Name=[string]$c['Name'].Value; Version=[string]$c['Version'].Value; Scope=[string]$c['Scope'].Value; Owner=[string]$c['Owner'].Value; Location=[string]$c['Location'].Value; Folder=[string]$c['Folder'].Value }
 }
 function Show-PackageUsers {
     $sel=Get-SelectedPackageRow
@@ -1831,6 +1835,27 @@ function Check-PackageOnline {
     $behind=@($local | Where-Object { (Compare-PackageVersion $_ $latest) -lt 0 })
     $lines+=if($behind.Count){"Older than the newest: $($behind -join ', '). This app does not update anything; update from the project that uses it."}else{'Everything on this PC is at the newest version (or newer).'}
     Alert ($lines -join "`r`n")
+}
+# Update or uninstall the selected package through its own tool: preview, explicit confirmation, then verify.
+function Start-PackageAction([string]$action){
+    $sel=Get-SelectedPackageRow
+    $plan=Get-PackageActionPlan -Row $sel -Action $action
+    if(-not $plan.Supported){ Alert ("Cannot $($action.ToLower()) this package here.`r`n`r`n"+$plan.Reason); return }
+    $lines=@($plan.Summary,'','The command that will run:','    '+$plan.Command)
+    if($plan.WorkDir){ $lines+=@('    in folder: '+$plan.WorkDir) }
+    $lines+=@('','Please note:')+@($plan.Warnings | ForEach-Object { '  - '+$_ })
+    $lines+=@('','This app does not change package files itself: the tool above does the work, and the result is checked afterwards.')
+    $isUn=($action -eq 'Uninstall')
+    $answer=if($isUn){ Show-TextDialog 'Uninstall this package?' ($lines -join "`r`n") 'Uninstall' '' $sel.Name } else { Show-TextDialog 'Update this package?' ($lines -join "`r`n") 'Update' '' }
+    if(-not $answer.OK){ Set-Status 'Nothing was changed.'; return }
+    $c=$pkgGrid.SelectedRows[0].Cells
+    $cmd='& '+(Quote-PS (Join-Path $engine 'Package-Action.ps1'))+' -Action '+$action+' -Ecosystem '+(Quote-PS $sel.Ecosystem)+' -Name '+(Quote-PS $sel.Name)+' -Version '+(Quote-PS $sel.Version)+' -Scope '+(Quote-PS $sel.Scope)+' -Owner '+(Quote-PS $sel.Owner)+' -Location '+(Quote-PS ([string]$c['Location'].Value))+' -Folder '+(Quote-PS $sel.Folder)+' -ResultFolder __TASK_FOLDER__'
+    Start-Task "$action package $($sel.Name)" $cmd {
+        param($folder)
+        $r=@(ConvertFrom-JsonArray (Get-Content -LiteralPath (Join-Path $folder 'PackageAction.json') -Raw))[0]
+        Alert "$($r.Outcome): $($r.Name)`r`n`r`n$($r.Detail)"
+        Start-PackageScan
+    } 'Cancelling is safe: the tool finishes or stops on its own. Scan again afterwards to see the real state.' $true
 }
 function Copy-PackageList {
     if($pkgGrid.Rows.Count -eq 0){ throw 'Nothing to copy yet. Click Scan packages first.' }

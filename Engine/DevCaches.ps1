@@ -22,10 +22,11 @@ function Resolve-DevToolExe([string]$Exe) {
 }
 
 # Runs a tool with fixed arguments; returns text and exit code. Never throws on stderr.
-function Invoke-DevTool([string]$ExePath, [string[]]$ToolArgs, [int]$TimeoutSec = 120) {
+function Invoke-DevTool([string]$ExePath, [string[]]$ToolArgs, [int]$TimeoutSec = 120, [string]$WorkDir = '') {
     $psi = New-Object Diagnostics.ProcessStartInfo
     if ($ExePath -match '\.(cmd|bat)$') { $psi.FileName = $env:ComSpec; $psi.Arguments = '/c ""' + $ExePath + '" ' + ($ToolArgs -join ' ') + '"' }
     else { $psi.FileName = $ExePath; $psi.Arguments = ($ToolArgs -join ' ') }
+    if ($WorkDir) { $psi.WorkingDirectory = $WorkDir }
     $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
     $p = [Diagnostics.Process]::Start($psi)
     $so = $p.StandardOutput.ReadToEndAsync(); $se = $p.StandardError.ReadToEndAsync()

@@ -22,6 +22,7 @@ These rules are mandatory. Each one names the mechanism that enforces it.
 | Never silently report success | Explicit worker completion marker. Outcomes are Succeeded, Failed, Cancelled or Unverified; a missing exit code is never success. Partial removal is reported with the leftover path |
 | Preserve source, uncommitted work, credentials, Git history | Archives copy everything, including `.git`, `.env` and stashes. Preflight warns about uncommitted or unpushed work, missing remotes and credential files. Dependency folders are excluded only when a lockfile exists, and only with consent |
 | No overwrite | Copies use `FileMode.CreateNew`. Staging folders are renamed into place only if the target does not exist |
+| Package changes | Update/Uninstall on the Packages page: preview and confirmation first, run only through the owning tool (uv, pipx, pnpm, npm) with a command built from a validated name, never deleting files itself, refused when package.json or the lockfile has uncommitted Git changes, and verified afterwards by re-reading the folder |
 | Package scripts | Restore dependencies asks first and warns that package scripts execute code. It uses only the project's own lockfile and package manager, on C: only |
 | Git is read-only | `GIT_OPTIONAL_LOCKS=0` (no index refresh writes), `core.fsmonitor=false` (repository config cannot launch a helper), ownership protection left on |
 | No security weakening | Never touches Defender, firewall or updates. The execution-policy bypass applies to the dashboard's own processes only |
