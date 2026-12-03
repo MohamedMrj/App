@@ -351,3 +351,53 @@ Describe 'Scheduled storage check (1.6.0)' {
     }
     $env:LOCALAPPDATA = $realLocal
 }
+
+Describe 'First-run setup (1.6.0)' {
+    $realLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"
+    . "$engine\Setup.ps1"
+    $sp = Join-Path $TestDrive 'Settings.json'
+    It 'is needed on a fresh install only' {
+        Test-FirstRunNeeded $sp | Should Be $true
+        [IO.File]::WriteAllText($sp, '{"Theme":"Dark"}')
+        Test-FirstRunNeeded $sp | Should Be $false
+        [IO.File]::WriteAllText($sp, '{"FirstRunDone":false}')
+        Test-FirstRunNeeded $sp | Should Be $true
+        [IO.File]::WriteAllText($sp, '{"FirstRunDone":true}')
+        Test-FirstRunNeeded $sp | Should Be $false
+    }
+    It 'rejects unsafe or invalid development folders' {
+        (Test-DevRootValid '') | Should Not Be ''
+        (Test-DevRootValid 'relative\path') | Should Not Be ''
+        (Test-DevRootValid 'C:\') | Should Not Be ''
+        (Test-DevRootValid $env:SystemRoot) | Should Not Be ''
+        (Test-DevRootValid (Join-Path $env:ProgramFiles 'Dev')) | Should Not Be ''
+        (Test-DevRootValid '\\server\share\dev') | Should Not Be ''
+        (Test-DevRootValid 'ZZ:\nope') | Should Not Be ''
+        (Test-DevRootValid (Join-Path $env:SystemDrive 'Development')) | Should Be ''
+    }
+    It 'derives project roots from the chosen folder and marks setup done' {
+        $s = Get-SetupSettings (Get-PccDefaultSettings) (Join-Path $env:SystemDrive 'Code') '' 'Dark' $true
+        $s.DevRoot | Should Be (Join-Path $env:SystemDrive 'Code')
+        $s.ActiveProjectRoots[0] | Should Be ((Join-Path $env:SystemDrive 'Code') + '\ActiveProjects')
+        $s.Theme | Should Be 'Dark'; $s.ShowAdvanced | Should Be $true; $s.FirstRunDone | Should Be $true
+    }
+    It 'a new external letter clears the old registration and moves the archive roots' {
+        $cur = Get-PccDefaultSettings
+        $cur.ExternalDrive.VolumeGuid = 'abc'; $cur.ExternalDrive.SerialNumber = 5
+        $s = Get-SetupSettings $cur (Join-Path $env:SystemDrive 'Development') 'e' 'Light' $false
+        $s.ExternalDrive.Letter | Should Be 'E'; $s.ExternalDrive.VolumeGuid | Should Be ''
+        $s.ArchiveRoot | Should Be 'E:\Development\ArchivedProjects'
+        $s.ExternalProjectRoots[0] | Should Be 'E:\Development\Projects'
+    }
+    It 'keeps the registration when the letter is unchanged' {
+        $cur = Get-PccDefaultSettings
+        $cur.ExternalDrive.VolumeGuid = 'abc'
+        (Get-SetupSettings $cur (Join-Path $env:SystemDrive 'Development') 'D' 'Light' $false).ExternalDrive.VolumeGuid | Should Be 'abc'
+    }
+    It 'refuses a bad drive letter' {
+        { Get-SetupSettings (Get-PccDefaultSettings) (Join-Path $env:SystemDrive 'Development') '1' 'Light' $false } | Should Throw
+    }
+    $env:LOCALAPPDATA = $realLocal
+}

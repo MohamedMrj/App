@@ -17,6 +17,7 @@ function Get-PccDefaultSettings {
         ExternalProjectRoots = @('D:\Development\Projects','D:\Development\ArchivedProjects')
         ArchiveRoot = 'D:\Development\ArchivedProjects'
         RestoreRoot = (Join-Path $dev 'ActiveProjects')
+        FirstRunDone = $false
         AlertFreePercent = 15
         AlertFreeGB = 30
         InactiveDays = 90

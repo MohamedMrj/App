@@ -107,6 +107,8 @@ Home is your dashboard. Nothing on it changes your PC.
 
 Run a storage check before and after a major installation or cleanup. A completed check can still list unreadable folders (normal for protected system folders). D: offline is normal.
 
+**Setup window** (first start, or Settings, **Run setup again**): choose your development folder, an optional external drive letter (it is only used after you register that exact device), light or dark, whether to show advanced pages, and whether to run a first storage check and the automatic weekly check. Nothing is installed.
+
 **Automatic storage check** (Settings page) runs a quick read-only check of C: daily or weekly through Windows Task Scheduler. **Set up...** asks for the frequency, day and time. It runs only while you are signed in, keeps your newest checks (the same rules as **Tidy old storage checks**) and shows a notification only if a drive has under 15% or 30 GB free. Home lists the result under **Needs your attention**. **Run check now** tests it, and **Turn off** removes the scheduled task.
 
 ### Settings

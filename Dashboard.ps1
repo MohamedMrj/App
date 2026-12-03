@@ -11,10 +11,19 @@ $engine = Join-Path $PSScriptRoot 'Engine'
 . "$engine\Projects.ps1"
 . "$engine\Help.ps1"
 . "$engine\Scheduled.ps1"
+. "$engine\Setup.ps1"
 $appVersion = $script:PccVersion
 function Alert([string]$message) { [void][Windows.Forms.MessageBox]::Show($message,'PC Control Center','OK','Information') }
 function Ask([string]$message) { [Windows.Forms.MessageBox]::Show($message,'Confirm operation','YesNo','Warning','Button2') -eq [Windows.Forms.DialogResult]::Yes }
+# A fresh install has no data folders yet: create them (empty, user-level) instead of failing.
+function Initialize-Workspace {
+    foreach($sub in @('','Logs','Logs\Audits','Logs\Dashboard','Archives','Configuration','Inventory')){
+        $p=if($sub){ Join-Path $root $sub } else { $root }
+        if(-not (Test-Path -LiteralPath $p)){ New-Item -ItemType Directory -Path $p -Force | Out-Null }
+    }
+}
 function Require-Drive {
+    Initialize-Workspace
     if(-not (Test-Path -LiteralPath $root)){throw 'Local management workspace unavailable.'}
 }
 $script:task = $null
@@ -668,6 +677,7 @@ $maintButtons=Panel-Flow; $maintButtons.Dock='Top'; $maintButtons.Padding=New-Ob
 [void](Btn $maintButtons 'Open logs' { Open-Local (Join-Path $root 'Logs') } $false)
 [void](Btn $maintButtons 'Open configuration' { Open-Local (Join-Path $root 'Configuration') } $false)
 [void](Btn $maintButtons 'Tidy old storage checks' { Tidy-OldAudits })
+[void](Btn $maintButtons 'Run setup again' { Show-SetupWizard $false })
 $maintCard.Tag.Body.Controls.Add($maintButtons)
 $schedCard=New-SettingsCard 'Automatic storage check' 'A quick read-only check of C: on a schedule, using Windows Task Scheduler. No background service.' 215
 $script:scheduleInfo=New-Object Windows.Forms.Label; $script:scheduleInfo.Dock='Top'; $script:scheduleInfo.Height=78; $script:scheduleInfo.Font=New-Object Drawing.Font('Segoe UI',10)
@@ -738,6 +748,68 @@ function Disable-AutoCheck {
 }
 function Start-AutoCheckNow {
     Start-Task 'Automatic check (test run)' ('& '+(Quote-PS (Join-Path $engine 'Run-Scheduled.ps1'))+' -NoNotify') { param($f) Refresh-ScheduleInfo; Refresh-All } '' $true
+}
+# ---- First-run setup wizard -----------------------------------------------------
+function Show-SetupWizard([bool]$firstRun=$true) {
+    $s=Get-PccSettings
+    $d=New-Object Windows.Forms.Form; $d.Text='Welcome to PC Control Center'; $d.Size=New-Object Drawing.Size(640,620); $d.StartPosition='CenterParent'; $d.Font=$font; $d.FormBorderStyle='FixedDialog'; $d.MaximizeBox=$false; $d.MinimizeBox=$false
+    $y=14
+    $addLabel={ param([string]$text,[bool]$bold,[int]$h) $l=New-Object Windows.Forms.Label; $l.Text=$text; $l.Location=New-Object Drawing.Point(20,$script:wy); $l.Size=New-Object Drawing.Size(584,$h); if($bold){ $l.Font=New-Object Drawing.Font('Segoe UI',10,[Drawing.FontStyle]::Bold) }; $d.Controls.Add($l); $script:wy+=$h+4 }
+    $script:wy=$y
+    & $addLabel 'A few quick choices. You can change all of them later in Settings. Nothing is installed, and nothing runs in the background unless you tick it.' $false 44
+    & $addLabel '1. Where do you keep development projects?' $true 22
+    $dev=New-Object Windows.Forms.TextBox; $dev.Text=[string]$s.DevRoot; $dev.Location=New-Object Drawing.Point(20,$script:wy); $dev.Width=440
+    $browse=New-Object Windows.Forms.Button; $browse.Text='Browse...'; $browse.Location=New-Object Drawing.Point(470,($script:wy-2)); $browse.Size=New-Object Drawing.Size(90,28)
+    $browse.Add_Click({ $fb=New-Object Windows.Forms.FolderBrowserDialog; if($fb.ShowDialog($d) -eq "OK"){ $dev.Text=$fb.SelectedPath } }.GetNewClosure())
+    $d.Controls.AddRange(@($dev,$browse)); $script:wy+=34
+    & $addLabel 'Not a developer? Leave it as it is: the folder is only used if it exists. Project, cache and package reports are based on it.' $false 40
+    & $addLabel '2. Do you use an external drive for archives?' $true 22
+    $letters=@(Get-ExternalCandidateLetters)
+    $ext=New-Object Windows.Forms.ComboBox; $ext.DropDownStyle='DropDownList'; [void]$ext.Items.Add('No external drive (or later)'); foreach($l in $letters){ [void]$ext.Items.Add("${l}:") }; $ext.SelectedIndex=0; $ext.Location=New-Object Drawing.Point(20,$script:wy); $ext.Width=240
+    if($letters -contains [string]$s.ExternalDrive.Letter){ $ext.SelectedItem="$($s.ExternalDrive.Letter):" }
+    $d.Controls.Add($ext); $script:wy+=34
+    & $addLabel 'The drive is used only after you register it (Settings), and only that exact device. Without one, the app works normally.' $false 40
+    & $addLabel '3. Look' $true 22
+    $theme=New-Object Windows.Forms.ComboBox; $theme.DropDownStyle='DropDownList'; [void]$theme.Items.AddRange(@('Light','Dark')); $theme.SelectedItem=$(if([string]$s.Theme -eq 'Dark'){'Dark'}else{'Light'}); $theme.Location=New-Object Drawing.Point(20,$script:wy); $theme.Width=140
+    $d.Controls.Add($theme); $script:wy+=36
+    $adv=New-Object Windows.Forms.CheckBox; $adv.Text='Show advanced pages (developer tools, history, system). Most people leave this off.'; $adv.Checked=[bool]$s.ShowAdvanced; $adv.Location=New-Object Drawing.Point(20,$script:wy); $adv.Size=New-Object Drawing.Size(584,24)
+    $d.Controls.Add($adv); $script:wy+=36
+    & $addLabel '4. Optional extras' $true 22
+    $first=New-Object Windows.Forms.CheckBox; $first.Text='Run a first storage check now (read-only, about a minute)'; $first.Checked=$true; $first.Location=New-Object Drawing.Point(20,$script:wy); $first.Size=New-Object Drawing.Size(584,24); $d.Controls.Add($first); $script:wy+=28
+    $auto=New-Object Windows.Forms.CheckBox; $auto.Text='Check my storage automatically every Monday at 12:30 and warn me when space is low'; $auto.Checked=$false; $auto.Location=New-Object Drawing.Point(20,$script:wy); $auto.Size=New-Object Drawing.Size(584,24); $d.Controls.Add($auto); $script:wy+=40
+    $ok=New-Object Windows.Forms.Button; $ok.Text='Finish'; $ok.Location=New-Object Drawing.Point(410,$script:wy); $ok.Size=New-Object Drawing.Size(90,34)
+    $skip=New-Object Windows.Forms.Button; $skip.Text=$(if($firstRun){'Skip for now'}else{'Cancel'}); $skip.DialogResult='Cancel'; $skip.Location=New-Object Drawing.Point(510,$script:wy); $skip.Size=New-Object Drawing.Size(100,34)
+    $ok.Add_Click({
+        $err=Test-DevRootValid $dev.Text.Trim()
+        if($err){ Alert $err; return }
+        $d.DialogResult='OK'; $d.Close()
+    }.GetNewClosure())
+    $d.AcceptButton=$ok; $d.CancelButton=$skip; $d.Controls.AddRange(@($ok,$skip))
+    $d.ClientSize=New-Object Drawing.Size(624,($script:wy+54))
+    $shotTimer=$null
+    if($env:PCC_SMOKE_WIZARD_SHOT){
+        # Test hook: capture the dialog, then close it (used by Tests\Smoke-Dashboard.ps1).
+        $shotTimer=New-Object Windows.Forms.Timer; $shotTimer.Interval=700
+        $shotTimer.Add_Tick({ $shotTimer.Stop(); try{ $bmp=New-Object Drawing.Bitmap $d.Width,$d.Height; $d.DrawToBitmap($bmp,(New-Object Drawing.Rectangle(0,0,$d.Width,$d.Height))); $bmp.Save($env:PCC_SMOKE_WIZARD_SHOT,[Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose() }catch{}; $d.DialogResult='Cancel'; $d.Close() }.GetNewClosure())
+        $shotTimer.Start()
+    }
+    try{
+        $res=$d.ShowDialog($form)
+        if($res -ne 'OK'){
+            if($firstRun){ $s.FirstRunDone=$true; Save-PccSettings $s }   # skipping is a choice: do not ask again
+            return
+        }
+        $letter=if($ext.SelectedIndex -gt 0){ ([string]$ext.SelectedItem).Substring(0,1) } else { '' }
+        $new=Get-SetupSettings $s $dev.Text.Trim() $letter ([string]$theme.SelectedItem) $adv.Checked
+        Save-PccSettings $new
+        New-Item -ItemType Directory -Path $new.ActiveProjectRoots[0] -Force -ErrorAction SilentlyContinue | Out-Null
+        if([string]$theme.SelectedItem -ne $script:ThemeName){ Switch-Theme ([string]$theme.SelectedItem) }
+        Set-AdvancedMode $adv.Checked
+        if($auto.Checked){ try{ Register-StorageSchedule -Frequency 'Weekly' -Day 'Monday' -Time '12:30' -ScriptPath (Join-Path $engine 'Run-Scheduled.ps1') }catch{ Alert "The automatic check could not be set up: $($_.Exception.Message)`r`nYou can try again in Settings." } }
+        Refresh-All
+        if($letter -and -not $new.ExternalDrive.VolumeGuid){ Alert "To use ${letter}: for archives, open Settings and click 'Register connected drive' while it is plugged in." }
+        if($first.Checked){ Run-Audit $true }
+    } finally { $d.Dispose() }
 }
 function Start-SelfTest {
     $runner=Join-Path $PSScriptRoot 'Tests\Run-Tests.ps1'
@@ -1753,12 +1825,13 @@ if($env:PCC_SMOKE_RESULT){
         foreach($v in @($viewPick.Items)){ try{ $viewPick.SelectedItem=$v; $lines.Add("REPORT OK $v rows=$($reportGrid.Rows.Count)") }catch{ $lines.Add("REPORT FAIL $v $($_.Exception.Message)") } }
         try{
             $viewPick.SelectedItem='Browse folders'; Browse-To 'C:\'
+            if($reportGrid.Rows.Count -eq 0){ throw [InvalidOperationException]'BROWSE-SKIP' }
             $top=[string]$reportGrid.Rows[0].Cells['Path'].Value; $topRows=$reportGrid.Rows.Count
             Browse-To $top; $inner=$reportGrid.Rows.Count; Browse-Up
             $sortKey=[double]$reportGrid.Rows[0].Cells['Size'].Tag
             $lines.Add("BROWSE OK root=$topRows rows, '$top' has $inner rows, back at '$($script:browsePath)', first size tag=$sortKey")
             if($script:browsePath -ne 'C:\'){ $lines.Add('BROWSE FAIL Up did not return to C:\') }
-        }catch{ $lines.Add("BROWSE FAIL $($_.Exception.Message)") }
+        }catch{ if($_.Exception.Message -eq 'BROWSE-SKIP'){ $lines.Add('BROWSE SKIP no storage check yet (fresh install)') } else { $lines.Add("BROWSE FAIL $($_.Exception.Message)") } }
         $viewPick.SelectedIndex=0
         foreach($k in @('Drives','Apps','Folders')){ try{ if($script:reports.Count -ge 2){Compare-Audits $k; $lines.Add("COMPARE OK $k rows=$($historyGrid.Rows.Count)")} }catch{ $lines.Add("COMPARE FAIL $k $($_.Exception.Message)") } }
         try{ $helpSearch.Text='pnpm store'; $lines.Add("SEARCH OK matches=$($script:helpShown.Count) cmds=$($helpCmds.Items.Count)"); $helpSearch.Text='' }catch{ $lines.Add("SEARCH FAIL $($_.Exception.Message)") }
@@ -1792,10 +1865,14 @@ if($env:PCC_SMOKE_RESULT){
             try{ Switch-Theme $script:startTheme }catch{}
         }
         try{ $tabs.SelectedTab=$helpTab; Show-Help 'Projects'; $lines.Add("HELPTEXT $($script:helpCurrent.Title) chars=$($helpView.TextLength) commands=$($helpCmds.Items.Count)") }catch{ $lines.Add("HELPTEXT FAIL $($_.Exception.Message)") }
+        if($env:PCC_SMOKE_WIZARD_SHOT){ try{ Show-SetupWizard $false; $lines.Add("WIZARD OK shot=$(Test-Path -LiteralPath $env:PCC_SMOKE_WIZARD_SHOT)") }catch{ $lines.Add("WIZARD FAIL $($_.Exception.Message)") } }
         $lines.Add("STATUS $($status.Text)")
         [IO.File]::WriteAllLines($env:PCC_SMOKE_RESULT,$lines)
         $timer.Stop(); $form.Close()
     })
+}
+if(-not $env:PCC_SMOKE_RESULT -and (Test-FirstRunNeeded (Get-PccSettingsPath))){
+    $form.Add_Shown({ try{ Show-SetupWizard $true }catch{ Alert "Setup could not finish: $($_.Exception.Message)" } })
 }
 [void]$form.ShowDialog()
 $timer.Stop();$timer.Dispose();$form.Dispose()
