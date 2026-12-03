@@ -7,6 +7,7 @@
 - **System health check** (System page, read-only, no administrator rights): disk health, Defender and firewall, virus-definition age, last Windows update, pending restart, time since restart and startup programs. Anything it cannot read is reported as Unavailable, never as OK. 2 new tests.
 - **Find duplicate files** (Clean up page): finds identical files of 1 MB or more in Downloads, Documents, Pictures, Videos, Music and Desktop (size, then first 64 KB, then full SHA-256; hard links and links ignored; system and program folders refused). After you review the biggest groups it moves extra copies to the **Recycle Bin**, always keeping the oldest copy, re-verifying every file first. 6 new tests (117 total).
 - **Portable by default:** new `DevRoot` setting (default `<system drive>\Development`) drives project roots, environment-variable paths, audit cache locations, cleanup roots and the dev reports. The built-in Seagate label is gone: an unregistered external drive is never assumed to be yours. 3 new tests (109 total).
+- **Sharing:** `New-SharePackage.ps1` builds a zip of code and docs only (no logs, archives, settings, history, `.git` or launcher exe). The recipient unzips it into `%LOCALAPPDATA%\SystemManagement\App`, runs `Launch Dashboard.cmd` (or builds the exe, see README) and registers their own external drive in Settings if they have one.
 
 ## 1.5.0 - 3 December 2026 (simpler and more powerful)
 

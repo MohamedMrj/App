@@ -47,6 +47,10 @@ None to install. The app uses components that ship with Windows 11 (Windows Powe
 - **Recreate:** clone or copy `App\` back (it is a Git repository; `git log` shows every change) and run `Launch Dashboard.cmd`.
 - **Fall back to 1.2.0:** run `PC-Control-Center-v1.2.0\Launch Dashboard.cmd`. It reads the same logs. It ignores 1.3.0 additions (Archives, Settings.json).
 
+## Sharing with other people
+
+Run `New-SharePackage.ps1` (right-click, Run with PowerShell, or `powershell -ExecutionPolicy Bypass -File New-SharePackage.ps1`). It creates `PC-Control-Center-<version>.zip` on the Desktop with code and docs only: none of your logs, archive records, settings or history. The other person unzips it so that the files sit in `%LOCALAPPDATA%\SystemManagement\App`, then double-clicks `Launch Dashboard.cmd`. Nothing needs installing. Their development folder defaults to `<system drive>\Development`; to change it, add `"DevRoot": "E:\Code"` to their `Configuration\Settings.json`. An external drive is optional and is only ever used after they register it in Settings.
+
 ## Documentation
 
 [ARCHITECTURE.md](ARCHITECTURE.md) · [SAFETY.md](SAFETY.md) · [TESTING.md](TESTING.md) · [ROADMAP.md](ROADMAP.md) · [CHANGELOG.md](CHANGELOG.md)
