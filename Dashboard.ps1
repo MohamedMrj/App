@@ -534,10 +534,10 @@ $configRow=Panel-Flow; $configBar.Controls.Add($configRow)
 [void](Primary (Btn $configRow 'Verify paths' { Refresh-Config } $false))
 [void](Btn $configRow 'Set offline-safe C: paths' { Restore-DevelopmentPaths })
 [void](Btn $configRow 'Open configuration' { Open-Local (Join-Path $root 'Configuration') } $false)
-[void](Btn $configRow 'Open projects' { Open-Local 'D:\Development\Projects' } $false)
-[void](Btn $configRow 'Open caches' { Open-Local 'C:\Development\Caches' } $false)
+[void](Btn $configRow 'Open projects' { Open-Local ((Get-PccSettings).ExternalProjectRoots | Select-Object -First 1) } $false)
+[void](Btn $configRow 'Open caches' { Open-Local (Join-Path (Get-PccSettings).DevRoot 'Caches') } $false)
 $configRow2=Panel-Flow; $configBar.Controls.Add($configRow2)
-[void](Btn $configRow2 'Open active SSD projects' { Open-Local 'C:\Development\ActiveProjects' } $false)
+[void](Btn $configRow2 'Open active SSD projects' { Open-Local (Get-PccSettings).ActiveProjectRoots[0] } $false)
 [void](Btn $configRow2 'WSL status' { Start-Task 'WSL status' '& wsl.exe --version; & wsl.exe --status; & wsl.exe --list --all --verbose' })
 $configBar.Controls.Add((Text-Label 'Expected vs persistent user environment variables. Restore configured paths only when needed. It backs up values and does not migrate files.' 9))
 $configGrid=Grid-New; Tab-Layout $configTab $configGrid $configBar
@@ -579,6 +579,7 @@ Add-BelowToolbar $projectsTab $projSummary
 $devToolsTab=Tab-New 'Dev tools' 'Developer tools' 'Installed tools, Python versions, global packages and extensions' 0xEC7A 'Dev tools'; $devToolsBar=Panel-Flow 'TopDown'; $devToolsBar.WrapContents=$false
 $devToolsRow=Panel-Flow; $devToolsBar.Controls.Add($devToolsRow)
 [void](Primary (Btn $devToolsRow 'Refresh tools' { Refresh-DevTools } $false))
+[void](Btn $devToolsRow 'Measure dev storage' { Start-Task 'Dev storage' ('& '+(Quote-PS (Join-Path $engine 'Dev-Storage.ps1'))) })
 [void](Btn $devToolsRow 'uv Python versions' { Start-Task 'uv Python versions' '& uv python list --only-installed; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' })
 [void](Btn $devToolsRow 'uv tools' { Start-Task 'uv tools' '& uv tool list; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' })
 [void](Btn $devToolsRow 'npm global packages' { Start-Task 'npm global packages' '& npm.cmd list -g --depth=0; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}' })
@@ -603,7 +604,7 @@ $optRow=Panel-Flow; $systemBody.Controls.Add($optRow)
 $systemBody.Controls.Add((Text-Label 'The optimization tool opens its own elevated console and preserves the existing restore-point safeguard.' 9))
 $systemBody.Controls.Add((Text-Label 'Portable tools and inventory' 15 $true))
 $toolsRow=Panel-Flow; $systemBody.Controls.Add($toolsRow)
-[void](Btn $toolsRow 'Portable apps folder' { Open-Local 'C:\Software\Portable' } $false)
+[void](Btn $toolsRow 'Portable apps folder' { Open-Local (Join-Path (Split-Path -Parent (Get-PccSettings).DevRoot) 'Software\Portable') } $false)
 [void](Btn $toolsRow 'Original baseline inventory' { Open-Local (Join-Path $root 'Inventory') } $false)
 [void](Btn $toolsRow 'Dashboard files' { Open-Local $PSScriptRoot } $false)
 Tab-Layout $systemTab $systemBody $systemBar
@@ -942,7 +943,7 @@ function Package-Search {
 function Refresh-Cleanup {
     $latest=Get-CompletedAudits | Select-Object -First 1
     $rows=@();if($latest){$rows=@(Read-CsvSafe (Join-Path $latest.FullName 'CleanupCandidates.csv'))}
-    if(-not (Test-ExternalDrive)){$rows=@($rows | Where-Object {$_.Path -notmatch '^D:\\'})}
+    if(-not (Test-ExternalDrive)){$rows=@($rows | Where-Object {$_.Path -notmatch ('^'+[regex]::Escape((Get-PccSettings).ExternalDrive.Letter)+':\\')})}
     Fill-Grid $cleanupGrid $rows @('Path','Kind','GiB') 1000
     $total=[long]0; foreach($r in $rows){ $total+=[long]$r.Bytes }
     $script:cleanupBytes=$total; $script:cleanupCount=$rows.Count
@@ -1096,7 +1097,7 @@ function Restore-DevelopmentPaths {
     Require-Drive
     if(-not (Ask 'Set the eight development environment variables to the offline-safe C: paths? Existing values will be backed up. This creates directories and changes user environment variables; it does not migrate or delete existing data.')){return}
     $expected=Get-ExpectedPaths
-    New-Item -ItemType Directory -Path 'C:\Development\ActiveProjects' -Force | Out-Null
+    New-Item -ItemType Directory -Path (Get-PccSettings).ActiveProjectRoots[0] -Force | Out-Null
     $backup=[ordered]@{}
     foreach($k in $expected.Keys){$backup[$k]=[Environment]::GetEnvironmentVariable($k,'User')}
     $dir=New-RunFolder (Join-Path $root 'Logs\Dashboard') 'DevelopmentPaths'
@@ -1399,7 +1400,7 @@ function Package-Action([string]$action) {
     $id=Get-PackageId; $loc=$location.Text.Trim()
     if($action -eq 'uninstall' -and $loc){throw 'Clear the optional installation folder before uninstalling.'}
     if($loc){Assert-ExternalPath $loc}
-    if($loc -and ($loc -notmatch '^[CD]:\\' -or -not (Test-Path -LiteralPath $loc -PathType Container))){throw 'Choose an existing folder on C: or D:.'}
+    if($loc -and ($loc -notmatch '^[A-Za-z]:\\' -or -not (Test-Path -LiteralPath $loc -PathType Container))){throw 'Choose an existing folder on a local drive.'}
     if(-not (Ask "$action package $id?`r`n`r`nThe operation will be tracked. Installer agreements and UAC prompts may require your attention. Uninstalling may leave user data behind.")){return}
     $cmd='& '+(Quote-PS (Join-Path $engine 'Install-Tracked.ps1'))+' -Id '+(Quote-PS $id)+' -Action '+(Quote-PS $action)+' -Apply -DashboardConfirmed'
     if($loc){$cmd+=' -Location '+(Quote-PS $loc)}

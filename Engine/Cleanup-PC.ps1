@@ -15,10 +15,11 @@ if(-not $Path){
     Write-Host "Audit: $($latest.FullName)"
     return
 }
-if(-not [IO.Path]::IsPathRooted($Path) -or $Path -notmatch '^[CD]:\\'){throw 'Supply a complete C: or D: path.'}
+if(-not [IO.Path]::IsPathRooted($Path) -or $Path -notmatch '^[A-Za-z]:\\'){throw 'Supply a complete drive path.'}
 $target=[IO.Path]::GetFullPath($Path).TrimEnd('\')
 Assert-ExternalPath $target
-$allowed=@('C:\Development\ActiveProjects\','D:\Development\Projects\','D:\Development\ArchivedProjects\')
+$pccS=Get-PccSettings
+$allowed=@(@($pccS.ActiveProjectRoots)+@($pccS.ExternalProjectRoots) | ForEach-Object { $_.TrimEnd('\')+'\' })
 $ok=$false;foreach($p in $allowed){if($target.StartsWith($p,[StringComparison]::OrdinalIgnoreCase)){$ok=$true;break}}
 if(-not $ok){throw 'Outside the approved project roots.'}
 $parent=Split-Path -Parent $target

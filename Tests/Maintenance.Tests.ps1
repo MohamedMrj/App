@@ -147,3 +147,61 @@ Describe 'Junk cleanup (temporary files)' {
     }
     $env:LOCALAPPDATA = $realLocal
 }
+
+Describe 'Dev storage report (1.6.0)' {
+    $realLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"
+    . "$engine\DevStorage.ps1"
+    $root = Join-Path $TestDrive 'dev'
+    New-Item -ItemType Directory -Path (Join-Path $root 'a\b') -Force | Out-Null
+    [IO.File]::WriteAllBytes((Join-Path $root 'a\one.bin'), (New-Object byte[] 1000))
+    [IO.File]::WriteAllBytes((Join-Path $root 'a\b\two.bin'), (New-Object byte[] 500))
+    It 'sums file sizes recursively' {
+        $m = Measure-DevFolder $root
+        $m.Bytes | Should Be 1500; $m.Files | Should Be 2; $m.Exists | Should Be $true
+    }
+    It 'reports a missing folder as not present, not zero' {
+        $r = @(Get-DevStorageReport @([pscustomobject]@{ Name = 'x'; Kind = 'k'; Path = (Join-Path $TestDrive 'nope') }))
+        $r[0].Exists | Should Be $false; $r[0].Status | Should Be 'Not present'
+    }
+    It 'does not follow junctions' {
+        $target = Join-Path $TestDrive 'target'; New-Item -ItemType Directory $target | Out-Null
+        [IO.File]::WriteAllBytes((Join-Path $target 'big.bin'), (New-Object byte[] 9999))
+        cmd /c mklink /J "$root\link" "$target" | Out-Null
+        $m = Measure-DevFolder $root
+        $m.Bytes | Should Be 1500; $m.Links | Should Be 1
+        Test-Path (Join-Path $target 'big.bin') | Should Be $true
+    }
+    It 'marks a measurement as partial when the entry limit is hit' {
+        (Measure-DevFolder $root -MaxEntries 1).Truncated | Should Be $true
+    }
+    It 'lists the handbook locations' {
+        (@(Get-DevStorageLocations | ForEach-Object { $_.Path }) -contains ([IO.Path]::Combine((Get-PccSettings).DevRoot, 'Caches\uv'))) | Should Be $true
+    }
+    $env:LOCALAPPDATA = $realLocal
+}
+
+Describe 'Portability (1.6.0)' {
+    $realLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"
+    . "$engine\DevStorage.ps1"
+    It 'derives every default path from DevRoot' {
+        $s = Get-PccSettings
+        $s.ActiveProjectRoots[0] | Should Be (Join-Path $s.DevRoot 'ActiveProjects')
+        (Get-ExpectedPaths).UV_CACHE_DIR | Should Be (Join-Path $s.DevRoot 'Caches\uv')
+    }
+    It 'honours a DevRoot override from Settings.json' {
+        New-Item -ItemType Directory -Path (Join-Path $env:LOCALAPPDATA 'SystemManagement\Configuration') -Force | Out-Null
+        [IO.File]::WriteAllText((Get-PccSettingsPath), (ConvertTo-Json @{ DevRoot = 'E:\Code' }))
+        (Get-ExpectedPaths).HF_HOME | Should Be 'E:\Code\AIModels\HuggingFace'
+        ((Get-DevStorageLocations | ForEach-Object { $_.Path }) -contains 'E:\Code\Caches\uv') | Should Be $true
+        Remove-Item (Get-PccSettingsPath)
+    }
+    It 'never assumes an unregistered external drive is ours' {
+        $id = [pscustomobject]@{ Label = ''; FileSystem = 'NTFS'; TotalBytes = 1800GB; VolumeGuid = 'x'; SerialNumber = 1 }
+        Test-ExternalIdentity $id (Get-PccSettings).ExternalDrive | Should Be $false
+    }
+    $env:LOCALAPPDATA = $realLocal
+}

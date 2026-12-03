@@ -11,9 +11,10 @@ $drives=@(Get-DriveSnapshot -LocalOnly:$LocalOnly); $apps=@(Get-AppSnapshot)
 Save-Json $drives (Join-Path $run 'Drives.json'); Save-Json $apps (Join-Path $run 'Apps.json')
 $totals=@{}; $large=New-Object 'System.Collections.Generic.List[object]'; $candidates=New-Object 'System.Collections.Generic.List[object]'; $issues=New-Object 'System.Collections.Generic.List[string]'
 $skipped=0; $count=0
-$projectRoots=@('C:\Development\','D:\Development\Projects\','D:\Development\ArchivedProjects\')
+$pccSettings=Get-PccSettings; $devRoot=$pccSettings.DevRoot; $extLetter=$pccSettings.ExternalDrive.Letter
+$projectRoots=@(@($devRoot)+@($pccSettings.ExternalProjectRoots) | ForEach-Object { $_.TrimEnd('\')+'\' })
 foreach($drive in @($drives | ForEach-Object {$_.Drive})) {
-    if($drive -eq 'D' -and -not (Test-ExternalDrive -NoCache)){throw 'External drive disconnected before scanning; audit incomplete.'}
+    if($drive -eq $extLetter -and -not (Test-ExternalDrive -NoCache)){throw 'External drive disconnected before scanning; audit incomplete.'}
     $root="${drive}:\"; $stack=New-Object 'System.Collections.Generic.Stack[object]'
     $stack.Push(@{Path=$root;Exit=$false})
     Write-Host "Scanning $root (read-only; may take time on HDD)" -ForegroundColor Cyan
@@ -35,7 +36,7 @@ foreach($drive in @($drives | ForEach-Object {$_.Drive})) {
         }
     }
 }
-if(@($drives | Where-Object {$_.Drive -eq 'D'}).Count -and -not (Test-ExternalDrive -NoCache)){throw 'External drive disconnected during scan; audit incomplete.'}
+if(@($drives | Where-Object {$_.Drive -eq $extLetter}).Count -and -not (Test-ExternalDrive -NoCache)){throw 'External drive disconnected during scan; audit incomplete.'}
 # Roots and app/cache paths, plus top directories. Parent and child totals overlap.
 $folders=@(foreach($p in $totals.Keys){[pscustomobject]@{Path=$p;Bytes=[long]$totals[$p];GiB=[math]::Round($totals[$p]/1GB,3)}})
 foreach($f in $folders){
@@ -45,7 +46,7 @@ foreach($f in $folders){
         if($kind){$candidates.Add([pscustomobject]@{Path=$f.Path;Kind=$kind;GiB=$f.GiB;Bytes=$f.Bytes})}
     }
 }
-$cachePaths=@('C:\Development\Caches','C:\Development\SDKs','C:\Development\Environments','C:\Development\AIModels',$env:TEMP,$env:LOCALAPPDATA,$env:APPDATA,'C:\ProgramData','D:\Development\Caches','D:\Development\AIModels','D:\Development\SDKs','D:\Development\WSL','D:\Development\Containers',(Join-Path $env:USERPROFILE '.nuget'),(Join-Path $env:USERPROFILE '.gradle'),(Join-Path $env:USERPROFILE '.vscode'))
+$cachePaths=@("$devRoot\Caches","$devRoot\SDKs","$devRoot\Environments","$devRoot\AIModels",$env:TEMP,$env:LOCALAPPDATA,$env:APPDATA,(Join-Path $env:SystemDrive 'ProgramData'),"${extLetter}:\Development\Caches","${extLetter}:\Development\AIModels","${extLetter}:\Development\SDKs","${extLetter}:\Development\WSL","${extLetter}:\Development\Containers",(Join-Path $env:USERPROFILE '.nuget'),(Join-Path $env:USERPROFILE '.gradle'),(Join-Path $env:USERPROFILE '.vscode'))
 $caches=@(foreach($p in ($cachePaths | Select-Object -Unique)){if($p -and $totals.ContainsKey($p)){[pscustomobject]@{Path=$p;GiB=[math]::Round($totals[$p]/1GB,3);Bytes=[long]$totals[$p]}}})
 $folders | Sort-Object Bytes -Descending | Export-Csv (Join-Path $run 'Folders.csv') -NoTypeInformation -Encoding UTF8
 $large | Sort-Object Bytes -Descending | Export-Csv (Join-Path $run 'LargeFiles.csv') -NoTypeInformation -Encoding UTF8

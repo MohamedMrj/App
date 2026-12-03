@@ -8,12 +8,15 @@ function Get-ManagementRoot { Join-Path $env:LOCALAPPDATA 'SystemManagement' }
 # repository) overrides individual keys. A missing or unreadable file is never
 # fatal: the application must start without D: and without configuration.
 function Get-PccDefaultSettings {
+    # DevRoot is where this PC keeps development data. Default: <system drive>\Development.
+    $dev = Join-Path $(if ($env:SystemDrive) { $env:SystemDrive } else { 'C:' }) 'Development'
     [ordered]@{
-        ExternalDrive = [ordered]@{ Letter='D'; Label='Seagate'; VolumeGuid=''; SerialNumber=0 }
-        ActiveProjectRoots = @('C:\Development\ActiveProjects')
+        DevRoot = $dev
+        ExternalDrive = [ordered]@{ Letter='D'; Label=''; VolumeGuid=''; SerialNumber=0 }
+        ActiveProjectRoots = @((Join-Path $dev 'ActiveProjects'))
         ExternalProjectRoots = @('D:\Development\Projects','D:\Development\ArchivedProjects')
         ArchiveRoot = 'D:\Development\ArchivedProjects'
-        RestoreRoot = 'C:\Development\ActiveProjects'
+        RestoreRoot = (Join-Path $dev 'ActiveProjects')
         InactiveDays = 90
         Theme = 'Light'
         ShowAdvanced = $false
@@ -94,6 +97,7 @@ function Test-ExternalIdentity($Identity, $Expected) {
         return ($Identity.VolumeGuid -eq ([string]$Expected.VolumeGuid).ToLowerInvariant() -and [long]$Identity.SerialNumber -eq [long]$Expected.SerialNumber)
     }
     # Legacy v1.2 heuristic, used only until the drive is registered.
+    if (-not $Expected.Label) { return $false }   # nothing to compare: an unregistered drive is never assumed to be ours
     return ($Identity.Label -eq $Expected.Label -and $Identity.FileSystem -eq 'NTFS' -and $Identity.TotalBytes -gt 1700GB -and $Identity.TotalBytes -lt 2000GB)
 }
 $script:ExternalCache = $null
@@ -161,8 +165,11 @@ function Assert-NoReparseAncestors([string]$Path) {
     }
 }
 function Get-ExpectedPaths {
+    $d = (Get-PccSettings).DevRoot
     [ordered]@{
-        UV_CACHE_DIR='C:\Development\Caches\uv';UV_PYTHON_INSTALL_DIR='C:\Development\SDKs\Python';UV_TOOL_DIR='C:\Development\Environments\uv-tools';PIP_CACHE_DIR='C:\Development\Caches\pip';NPM_CONFIG_CACHE='C:\Development\Caches\npm';NUGET_PACKAGES='C:\Development\Caches\nuget';GRADLE_USER_HOME='C:\Development\Caches\gradle';HF_HOME='C:\Development\AIModels\HuggingFace'
+        UV_CACHE_DIR = "$d\Caches\uv"; UV_PYTHON_INSTALL_DIR = "$d\SDKs\Python"; UV_TOOL_DIR = "$d\Environments\uv-tools"
+        PIP_CACHE_DIR = "$d\Caches\pip"; NPM_CONFIG_CACHE = "$d\Caches\npm"; NUGET_PACKAGES = "$d\Caches\nuget"
+        GRADLE_USER_HOME = "$d\Caches\gradle"; HF_HOME = "$d\AIModels\HuggingFace"
     }
 }
 function Get-AppSnapshot {

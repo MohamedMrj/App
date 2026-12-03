@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.0 - 3 December 2026 (unreleased)
+
+- **Measure dev storage** (Dev tools): read-only sizes of all development caches, SDKs, environments, VS Code extensions and model folders, including default locations outside C:Development. Links are not followed, missing folders are reported as not present, very large or unreadable folders are marked partial. New `EngineDevStorage.ps1`, `EngineDev-Storage.ps1`; 5 new tests (100 total).
+
 ## 1.5.0 - 3 December 2026 (simpler and more powerful)
 
 ### Simpler
