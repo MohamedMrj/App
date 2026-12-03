@@ -485,3 +485,29 @@ Describe 'Leftover detector (1.6.0, report only)' {
         $src | Should Not Match 'Remove-Item|\.Delete\(|rmdir|rd /s|Remove-TreeNoFollow'
     }
 }
+
+Describe 'Dev big items: WSL, Docker, Unity (1.6.0)' {
+    . "$engine\Common.ps1"
+    . "$engine\DevStorage.ps1"
+    $pf = Join-Path $TestDrive 'PF'
+    New-Item -ItemType Directory -Path "$pf\Unity\Hub\Editor\6000.0.1f1", "$pf\Unity\Hub\Editor\2022.3.5f1" -Force | Out-Null
+    $wsl = @(
+        [pscustomobject]@{ DistributionName = 'Ubuntu'; BasePath = '\\?\C:\Users\x\AppData\Local\wsl\{abc}' },
+        [pscustomobject]@{ DistributionName = 'NoPath'; BasePath = '' },
+        [pscustomobject]@{ Other = 1 }
+    )
+    $items = @(Get-DevBigItemLocations -WslEntries $wsl -LocalAppData 'C:\L' -ProgramFilesDir $pf -ProgramDataDir 'C:\PD')
+    It 'lists WSL distributions with their folder, ignoring broken entries and the long-path prefix' {
+        $u = @($items | Where-Object { $_.Name -eq 'WSL: Ubuntu' })
+        $u.Count | Should Be 1; $u[0].Path | Should Be 'C:\Users\x\AppData\Local\wsl\{abc}'
+        @($items | Where-Object { $_.Kind -eq 'WSL' }).Count | Should Be 1
+    }
+    It 'lists Docker Desktop folders and each Unity editor version' {
+        @($items | Where-Object { $_.Kind -eq 'Docker' }).Count | Should Be 2
+        (@($items | Where-Object { $_.Kind -eq 'Unity' } | ForEach-Object { $_.Name } | Sort-Object) -join ',') | Should Be 'Unity editor 2022.3.5f1,Unity editor 6000.0.1f1'
+    }
+    It 'is part of the dev storage locations and never throws without WSL or Unity' {
+        (@(Get-DevStorageLocations | ForEach-Object { $_.Kind }) -contains 'Docker') | Should Be $true
+        { Get-DevBigItemLocations -WslEntries @() -LocalAppData '' -ProgramFilesDir '' -ProgramDataDir '' | Out-Null } | Should Not Throw
+    }
+}

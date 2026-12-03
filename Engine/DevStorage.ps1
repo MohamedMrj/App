@@ -5,7 +5,6 @@
 # Known locations from the PC Management Handbook, plus the configured environment variables.
 function Get-DevStorageLocations {
     $d = if (Get-Command Get-PccSettings -ErrorAction SilentlyContinue) { (Get-PccSettings).DevRoot } else { Join-Path $env:SystemDrive Development }
-    $d = (Get-PccSettings).DevRoot
     $list = New-Object Collections.Generic.List[object]
     $add = {
         param($name, $kind, $path)
@@ -36,7 +35,33 @@ function Get-DevStorageLocations {
         & $add 'VS Code extensions' 'Extensions' (Join-Path $home2 '.vscode\extensions')
         & $add 'Hugging Face (default)' 'Default location' (Join-Path $home2 '.cache\huggingface')
     }
+    foreach ($x in @(Get-DevBigItemLocations)) { & $add $x.Name $x.Kind $x.Path }
     $list.ToArray()
+}
+
+# WSL distributions (each keeps its disk image in its own folder), Docker Desktop data and
+# Unity editors: the usual multi-gigabyte items. Inputs are injectable for tests. Read-only.
+function Get-DevBigItemLocations {
+    param($WslEntries = $null, [string]$LocalAppData = $env:LOCALAPPDATA, [string]$ProgramFilesDir = $env:ProgramFiles, [string]$ProgramDataDir = $env:ProgramData)
+    if ($null -eq $WslEntries) {
+        $WslEntries = @(try { Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction Stop | ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath } } catch { @() })
+    }
+    foreach ($w in @($WslEntries)) {
+        if ($w -and $w.PSObject.Properties['DistributionName'] -and $w.PSObject.Properties['BasePath'] -and $w.BasePath) {
+            $bp = ([string]$w.BasePath) -replace '^\\\\\?\\', ''
+            [pscustomobject]@{ Name = "WSL: $($w.DistributionName)"; Kind = 'WSL'; Path = $bp }
+        }
+    }
+    if ($LocalAppData) { [pscustomobject]@{ Name = 'Docker Desktop (user data)'; Kind = 'Docker'; Path = [IO.Path]::Combine($LocalAppData, 'Docker') } }
+    if ($ProgramDataDir) { [pscustomobject]@{ Name = 'Docker Desktop (shared data)'; Kind = 'Docker'; Path = [IO.Path]::Combine($ProgramDataDir, 'DockerDesktop') } }
+    if ($ProgramFilesDir) {
+        $hub = [IO.Path]::Combine($ProgramFilesDir, 'Unity', 'Hub', 'Editor')
+        if ([IO.Directory]::Exists($hub)) {
+            foreach ($e in @((New-Object IO.DirectoryInfo $hub).GetDirectories())) {
+                if (($e.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) { [pscustomobject]@{ Name = "Unity editor $($e.Name)"; Kind = 'Unity'; Path = $e.FullName } }
+            }
+        }
+    }
 }
 
 # Logical size of a folder. Links are counted as entries, never entered. Unreadable folders

@@ -593,7 +593,7 @@ $devToolsTab=Tab-New 'Dev tools' 'Developer tools' 'Installed tools, Python vers
 $devToolsRow=Panel-Flow; $devToolsBar.Controls.Add($devToolsRow)
 [void](Primary (Btn $devToolsRow 'Refresh tools' { Refresh-DevTools } $false))
 [void](Btn $devToolsRow 'Clean dev caches' { Start-DevCachePreview })
-[void](Btn $devToolsRow 'Measure dev storage' { Start-Task 'Dev storage' ('& '+(Quote-PS (Join-Path $engine 'Dev-Storage.ps1'))) })
+[void](Btn $devToolsRow 'Measure dev storage' { Start-DevStorageReport })
 [void](Btn $devToolsRow 'uv Python versions' { Start-Task 'uv Python versions' '& uv python list --only-installed; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' })
 [void](Btn $devToolsRow 'uv tools' { Start-Task 'uv tools' '& uv tool list; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' })
 [void](Btn $devToolsRow 'npm global packages' { Start-Task 'npm global packages' '& npm.cmd list -g --depth=0; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}' })
@@ -1703,6 +1703,22 @@ function Start-LeftoverScan {
         [void](Show-TextDialog 'Possible leftover folders' $text 'Close' '')
     } '' $true
 }
+# ---- Dev storage report shown as a table (read-only) ---------------------------
+function Set-DevStorageGrid($data) {
+    $data=@($data)
+    $rows=@($data | Sort-Object { [long]$_.Bytes } -Descending | ForEach-Object {
+        [pscustomobject]@{ Name=$_.Name; Kind=$_.Kind; Size=$(if($_.Exists){ Format-Size ([long]$_.Bytes) }else{ '-' }); Files=$(if($_.Exists){ [string]$_.Files }else{ '' }); Status=$_.Status; Path=$_.Path }
+    })
+    Fill-Grid $devToolsGrid $rows @('Name','Kind','Size','Files','Status','Path')
+    $tot=[long]0; foreach($r in $data){ $tot+=[long]$r.Bytes }
+    Set-Status "Development storage: $(Format-Size $tot) measured across $(@($data | Where-Object { $_.Exists }).Count) location(s). Click Refresh tools to see installed tools again."
+}
+function Start-DevStorageReport {
+    Start-Task 'Measuring development storage (read-only)' ('& '+(Quote-PS (Join-Path $engine 'Dev-Storage.ps1'))+' -ResultFolder __TASK_FOLDER__') {
+        param($folder)
+        Set-DevStorageGrid (ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $folder 'DevStorage.json') -Raw))
+    } '' $true
+}
 function Cleanup-Action([bool]$apply){
     $path=Selected-Candidate
     Assert-ExternalPath $path
@@ -1936,6 +1952,7 @@ if($env:PCC_SMOKE_RESULT){
             try{ Switch-Theme $script:startTheme }catch{}
         }
         try{ $tabs.SelectedTab=$helpTab; Show-Help 'Projects'; $lines.Add("HELPTEXT $($script:helpCurrent.Title) chars=$($helpView.TextLength) commands=$($helpCmds.Items.Count)") }catch{ $lines.Add("HELPTEXT FAIL $($_.Exception.Message)") }
+        try{ Set-DevStorageGrid @([pscustomobject]@{Name='A'; Kind='Cache'; Bytes=5GB; Files=3; Exists=$true; Status='Measured'; Path='C:\x'},[pscustomobject]@{Name='B'; Kind='WSL'; Bytes=0; Files=0; Exists=$false; Status='Not present'; Path='C:\y'}); $lines.Add("DEVSTORAGE OK rows=$($devToolsGrid.Rows.Count) first=$($devToolsGrid.Rows[0].Cells['Name'].Value) size=$($devToolsGrid.Rows[0].Cells['Size'].Value)"); Refresh-DevTools }catch{ $lines.Add("DEVSTORAGE FAIL $($_.Exception.Message)") }
         if($env:PCC_SMOKE_DIALOG_DIR){
             # Test hook: show each dialog, capture it after a moment, close it with Cancel (nothing is changed).
             $script:dlgTimer=New-Object Windows.Forms.Timer; $script:dlgTimer.Interval=700
