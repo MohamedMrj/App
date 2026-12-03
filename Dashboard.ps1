@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 # PC Control Center - local Windows Forms UI, no network listener or resident service.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -680,6 +680,7 @@ $maintButtons=Panel-Flow; $maintButtons.Dock='Top'; $maintButtons.Padding=New-Ob
 [void](Btn $maintButtons 'Open configuration' { Open-Local (Join-Path $root 'Configuration') } $false)
 [void](Btn $maintButtons 'Tidy old storage checks' { Tidy-OldAudits })
 [void](Btn $maintButtons 'Run setup again' { Show-SetupWizard $false })
+[void](Btn $maintButtons 'Copy AI instructions' { Copy-AiInstructions })
 $maintCard.Tag.Body.Controls.Add($maintButtons)
 $schedCard=New-SettingsCard 'Automatic storage check' 'A read-only storage check on a schedule (quick: C: only, or full: all connected drives), using Windows Task Scheduler. No background service.' 215
 $script:scheduleInfo=New-Object Windows.Forms.Label; $script:scheduleInfo.Dock='Top'; $script:scheduleInfo.Height=78; $script:scheduleInfo.Font=New-Object Drawing.Font('Segoe UI',10)
@@ -1720,6 +1721,12 @@ function Start-DevStorageReport {
         param($folder)
         Set-DevStorageGrid (ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $folder 'DevStorage.json') -Raw))
     } '' $true
+}
+# Standing instructions for AI coding agents, with this PC's development folder filled in.
+function Copy-AiInstructions {
+    $text=Get-AiInstructions (Get-PccSettings).DevRoot
+    [Windows.Forms.Clipboard]::SetText($text)
+    Alert "Copied. Paste it into your AI assistant's project rules, global instructions or the start of a new project.`r`n`r`nIt tells the assistant to keep projects under your development folder, use uv and pnpm, install nothing globally, and hand app installs to you (Apps page) so everything stays visible here."
 }
 function Cleanup-Action([bool]$apply){
     $path=Selected-Candidate

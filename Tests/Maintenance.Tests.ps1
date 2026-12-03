@@ -529,3 +529,27 @@ Describe 'Scheduled full check option (1.6.0)' {
     }
     $env:LOCALAPPDATA = $realLocal
 }
+
+Describe 'AI instructions (1.6.0)' {
+    $realLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"
+    . "$engine\Help.ps1"
+    It 'fills in the development folder and leaves no placeholder' {
+        $t = Get-AiInstructions 'E:\Code\'
+        $t | Should Match ([regex]::Escape('E:\Code\ActiveProjects'))
+        $t | Should Not Match '<DevRoot>'
+        $t | Should Match 'uv'; $t | Should Match 'pnpm'; $t | Should Match 'winget'
+    }
+    It 'the handbook section is the same text as the standalone file (no drift)' {
+        $raw = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $engine) 'Docs\AI-Instructions.md'), [Text.Encoding]::UTF8).Replace("`r`n", "`n").TrimEnd()
+        $hb = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $engine) 'Docs\Handbook.md'), [Text.Encoding]::UTF8).Replace("`r`n", "`n")
+        $hb.Contains($raw) | Should Be $true
+    }
+    It 'is reachable as a handbook command block' {
+        $sections = ConvertFrom-HandbookMarkdown ([IO.File]::ReadAllText((Get-HandbookPath), [Text.Encoding]::UTF8))
+        $s = @($sections | Where-Object { $_.Title -like '12 *' })[0]
+        @($s.Code).Count | Should BeGreaterThan 0
+    }
+    $env:LOCALAPPDATA = $realLocal
+}

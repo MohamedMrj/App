@@ -123,6 +123,7 @@ Run a storage check before and after a major installation or cleanup. A complete
 | Import old D: history | Copies historical records from D:\SystemManagement to C: without deleting originals |
 | Run self-test | Runs the application's automated tests (temporary folders only; never touches your data or D:). The result appears in Activity |
 | Tidy old storage checks | Every storage check is about 8 MB. This keeps your 10 newest checks, the very first one (the baseline) and any you gave a name, and removes the rest after you confirm. Unfinished checks older than a day are removed too. Only stored scan results are deleted; no file on your PC is touched |
+| Copy AI instructions | Copies the standing rules for AI coding assistants (handbook section 12) to the clipboard, with your development folder filled in |
 | Open logs / Open configuration | Opens those local folders |
 
 ### Storage & reports
@@ -649,24 +650,55 @@ Get-Command uv,node,npm.cmd,pnpm.cmd,git,gh,code -ErrorAction SilentlyContinue
 
 ## 12 · Instructions for Claude or any coding agent
 
-Copy these standing instructions into new project prompts or your agent's project rules. They apply to your personal PC, not your employer's systems:
+Copy these standing instructions into new project prompts, your agent's project rules or its global instructions. They apply to your personal PC, not your employer's systems. In PC Control Center, **Settings, Copy AI instructions** puts this text on the clipboard with `<DevRoot>` already replaced by your development folder.
 
 ```text
-Use C:\Development\ActiveProjects for active projects.
-D: is optional and may be disconnected at any time outside active operations.
-Use uv for new Python projects, with a project-local .venv and uv.lock.
-Use pnpm for new JavaScript/TypeScript projects, with pnpm-lock.yaml.
-Preserve the existing package manager in existing repositories.
-Use configured local C: caches and SDKs. Do not redirect AppData or Program Files.
-Do not install global packages, SDKs, runtimes, system services or extensions without approval.
-Explain each new tool's purpose, storage locations and removal procedure.
-Keep dependency definitions, lockfiles and source under Git.
-Never commit secrets, local databases containing sensitive data, or generated dependency folders.
-Do not run destructive cleanup or move data without approval and verified backups.
-Inspect and document actual paths rather than assuming an installer follows a requested path.
-For PC Control Center: preserve existing history, offline operation, safety checks and the working version.
+Follow my PC rules for everything you create or install.
+
+PLACES
+- New projects go in <DevRoot>\ActiveProjects\<project-name>. One folder per project.
+  Never put a project on the Desktop, in Documents or in a random folder.
+- Never depend on my external drive (D:) being connected.
+
+TOOLS
+- Python: use uv, with a project-local .venv and a committed uv.lock.
+- JavaScript/TypeScript: use pnpm for new projects. Existing repos keep their own package manager.
+- Use my existing caches (<DevRoot>\Caches\...). Do not create new cache folders.
+- Do NOT install anything globally. No global pip/npm packages, no new SDKs, runtimes,
+  services, extensions or system tools, and no changes to PATH or environment variables.
+  If you think something global is needed, stop, explain why, and ask me first.
+- Do not redirect AppData or Program Files.
+
+PROGRAMS (apps, not libraries)
+- Do not run installers yourself. Give me the winget package ID and say why it is needed.
+  I install it from PC Control Center (Apps page), so the install is recorded.
+
+BEFORE YOU FINISH
+- Commit dependency files and lockfiles (pyproject.toml/uv.lock, package.json/pnpm-lock.yaml).
+- Never commit secrets, local databases with sensitive data, or generated dependency folders.
+- Add a README with: what it is, how to install and run it, where files and data are stored,
+  and how to delete or recreate the environment.
+- Tell me the exact folders you created and anything that will grow large
+  (models, datasets, caches, node_modules, .venv).
+- Inspect and report the real paths an installer used; do not assume it followed a requested path.
+
+SAFETY
+- Never delete, overwrite or move my data without asking. Show the plan first.
+- Do not run destructive cleanup without my approval and a verified backup.
+- For PC Control Center itself: keep history, offline operation, safety checks and the working version.
 ```
 
+**Why each part matters to PC Control Center**
+
+| Rule | What it makes possible |
+|---|---|
+| Projects under `<DevRoot>\ActiveProjects` | The Projects page only finds folders there. It then shows size, Git state and inactivity, and can archive, verify and restore them |
+| uv, pnpm and committed lockfiles | **Restore dependencies** needs `uv.lock` or `pnpm-lock.yaml`. Clean up removes `.venv` and `node_modules` only when a lockfile proves they can be rebuilt |
+| Nothing global, no PATH changes | Global installs spread files into places no project owns, and change your PC outside anything the app manages |
+| Programs through winget and the Apps page | **Apps, Install** records a before and after snapshot, so you can see exactly what each install added or left behind |
+| README with large items and folders | Feeds **Measure dev storage** and the cache clean-up previews, and tells you how to remove it all later |
+
+**A habit that pairs with it:** run a storage check before a big AI session and another after it. **Compare the last two checks** then shows exactly what the session added.
 ## 13 · Reference links and version notes
 
 This handbook is based on your verified PowerShell outputs, the original storage report and the inspected PC Control Center v1.2.0 archive; section 03 and 09 were updated for v1.3.0 together with the application. Your successful offline test was reported in conversation. It is not a live system inventory and the guide has not executed commands on your PC. Installation options and later Claude features can change. Run the relevant tool's `--help` and inspect official documentation if commands differ.

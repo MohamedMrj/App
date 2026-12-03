@@ -79,3 +79,12 @@ function Find-HelpSection($Sections,[string]$Topic) {
     if (-not $hit.Count) { $hit = @($Sections | Where-Object { $_.Title.IndexOf($t, [StringComparison]::OrdinalIgnoreCase) -ge 0 }) }
     if ($hit.Count) { $hit[0] } else { $null }
 }
+
+# The standing instructions for AI coding agents (Docs\AI-Instructions.md), with the placeholder
+# <DevRoot> replaced by this PC's development folder. Same text as handbook section 12.
+function Get-AiInstructions([string]$DevRoot) {
+    $p = Join-Path (Split-Path -Parent $PSScriptRoot) 'Docs\AI-Instructions.md'
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw 'Docs\AI-Instructions.md is missing.' }
+    $t = [IO.File]::ReadAllText($p, [Text.Encoding]::UTF8).Replace("`r`n", "`n").TrimEnd()
+    $t.Replace('<DevRoot>', $DevRoot.TrimEnd([char]92))
+}
