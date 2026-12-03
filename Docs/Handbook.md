@@ -175,8 +175,15 @@ The engine recognizes selected `node_modules`, `.venv` and Unity `Library` direc
 | Global npm packages | Both the configured folder and npm's default |
 | VS Code extensions | Every installed extension and version |
 | NuGet | Downloaded .NET packages, with versions |
+| pipx | Python apps installed with pipx (`.local\pipx\venvs`, `PIPX_HOME`), one environment each |
+| pip --user | Packages installed with `pip install --user` (`%APPDATA%\Python\Python3xx\site-packages`) |
+| conda and similar | Miniconda, Anaconda, Miniforge and Mambaforge, base and named environments. Only packages that have a pip-style record are listed |
 
-**Scan packages** reads everything (about a second) and remembers the result. **Filter** searches package and project names. **Type** and the second drop-down narrow the list by ecosystem and by place: *Project*, *Global*, *Tool*, *Editor*, *Cache* or *Interpreter*. **Open folder** opens the selected package's location, and **Copy list** puts the shown rows on the clipboard to paste into a chat or a spreadsheet.
+**Scan packages** reads everything (about a second) and remembers the result. **Filter** searches package and project names. **Type** and the second drop-down narrow the list by ecosystem and by place: *Project*, *Global*, *Tool* (uv or pipx), *User* (pip --user), *Environment* (conda), *Editor*, *Cache* or *Interpreter*. The third drop-down switches to **Several versions only**. **Open folder** opens the selected package's location, and **Copy list** puts the shown rows on the clipboard to paste into a chat or a spreadsheet.
+
+**Who uses it** lists every project or tool that has the selected package, with its version. **Status** flags a package that is installed at several versions: *Older: newest on this PC is 2.32.0* or *Newest of 3 versions*. This compares only versions already found on this PC, so it works offline and never asks the internet; caches and interpreters are not compared because they keep several versions on purpose. **Check online (optional)** is the only button that uses the network: after you confirm, it sends just the package name to pypi.org or registry.npmjs.org (Python and Node only) and tells you the newest published version. It never installs or updates anything.
+
+**Measure size** measures the selected package in every place it is installed, on demand, so the scan stays fast. Links are not followed. A size starting with *>=* is a lower bound (the folder was very large, or a Python package's library files could not be located). *Link* means a pnpm link into the shared store, whose files are stored once for all projects.
 
 A *Cache* entry is a downloaded copy kept by a package manager. It is not necessarily used by any project. To free that space use **Dev tools, Clean dev caches**. To remove a project's packages, use **Clean up** (rebuildable folders) or delete the project's `.venv` or `node_modules` yourself: the lockfile rebuilds them.
 ### Development

@@ -18,7 +18,8 @@
 | `Engine\Projects.ps1` | Project discovery, type/Git/size analysis, verified archive, guarded removal, verified restore |
 | `Engine\Project-Manager.ps1` | CLI entry for project actions (used by the worker; usable from a terminal) |
 | `Engine\Junk.ps1`, `Engine\Clean-Junk.ps1` | Everyday junk: current user's Temp folder (age limit, links never followed, files in use skipped) and the Recycle Bin. `Clean-Junk.ps1` is the worker entry point (Preview / Clean) |
-| `Engine\Packages.ps1`, `Engine\List-Packages.ps1` | Read-only package inventory (dist-info, package.json, extension and NuGet folders); never runs a package tool |
+| `Engine\Packages.ps1`, `Engine\List-Packages.ps1` | Read-only package inventory (dist-info, package.json, extension and NuGet folders, pipx, pip --user, conda), version comparison, usage list, on-demand sizes; never runs a package tool, no network code |
+| `Engine\PackagesOnline.ps1` | Optional single-package version lookup (pypi.org / registry.npmjs.org); only used by the Check online button after confirmation |
 | `Engine\Help.ps1` | Parses `Docs\Handbook.md` into sections and commands; maps tabs to topics |
 | `Engine\Audit-PC.ps1` | Read-only storage audit (full, or `-LocalOnly` for C: only) |
 | `Engine\Cleanup-PC.ps1` | Guarded deletion of one regeneratable dependency folder |

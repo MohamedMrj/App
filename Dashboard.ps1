@@ -14,6 +14,7 @@ $engine = Join-Path $PSScriptRoot 'Engine'
 . "$engine\Setup.ps1"
 . "$engine\Duplicates.ps1"
 . "$engine\Packages.ps1"
+. "$engine\PackagesOnline.ps1"
 $appVersion = $script:PccVersion
 function Alert([string]$message) { [void][Windows.Forms.MessageBox]::Show($message,'PC Control Center','OK','Information') }
 function Ask([string]$message) { [Windows.Forms.MessageBox]::Show($message,'Confirm operation','YesNo','Warning','Button2') -eq [Windows.Forms.DialogResult]::Yes }
@@ -525,11 +526,16 @@ $pkgRow.Controls.Add((Text-Label 'Filter'))
 $pkgFilter=Box-Input $pkgRow 200
 $pkgRow.Controls.Add((Text-Label 'Type'))
 $pkgEco=New-Object Windows.Forms.ComboBox; $pkgEco.DropDownStyle='DropDownList'; $pkgEco.Width=130; [void]$pkgEco.Items.AddRange(@('All','Python','Node','VS Code','.NET (NuGet)')); $pkgEco.SelectedIndex=0; $pkgRow.Controls.Add($pkgEco)
-$pkgScope=New-Object Windows.Forms.ComboBox; $pkgScope.DropDownStyle='DropDownList'; $pkgScope.Width=130; [void]$pkgScope.Items.AddRange(@('All places','Project','Global','Tool','Editor','Cache','Interpreter')); $pkgScope.SelectedIndex=0; $pkgRow.Controls.Add($pkgScope)
-[void](Btn $pkgRow 'Open folder' { Open-SelectedPackageFolder } $false)
-[void](Btn $pkgRow 'Copy list' { Copy-PackageList } $false)
+$pkgScope=New-Object Windows.Forms.ComboBox; $pkgScope.DropDownStyle='DropDownList'; $pkgScope.Width=130; [void]$pkgScope.Items.AddRange(@('All places','Project','Global','Tool','User','Environment','Editor','Cache','Interpreter')); $pkgScope.SelectedIndex=0; $pkgRow.Controls.Add($pkgScope)
+$pkgShow=New-Object Windows.Forms.ComboBox; $pkgShow.DropDownStyle='DropDownList'; $pkgShow.Width=190; [void]$pkgShow.Items.AddRange(@('All packages','Several versions only')); $pkgShow.SelectedIndex=0; $pkgRow.Controls.Add($pkgShow)
+$pkgRow2=Panel-Flow; $pkgBar.Controls.Add($pkgRow2)
+[void](Btn $pkgRow2 'Who uses it' { Show-PackageUsers } $false)
+[void](Btn $pkgRow2 'Measure size' { Measure-SelectedPackage } $false)
+[void](Btn $pkgRow2 'Check online (optional)' { Check-PackageOnline } $false)
+[void](Btn $pkgRow2 'Open folder' { Open-SelectedPackageFolder } $false)
+[void](Btn $pkgRow2 'Copy list' { Copy-PackageList } $false)
 $pkgInfo=Text-Label 'Click Scan packages to read what is installed.' 9; $pkgBar.Controls.Add($pkgInfo)
-$pkgBar.Controls.Add((Text-Label 'Project = inside a project (.venv, node_modules). Global = installed for the whole user. Tool = a uv tool. Cache = downloaded copies kept by a package manager (not necessarily in use).' 9))
+$pkgBar.Controls.Add((Text-Label 'Project = inside a project (.venv, node_modules). Global = installed for the whole user. Tool = a uv or pipx tool. User = pip --user. Environment = a conda environment. Cache = downloaded copies kept by a package manager (not necessarily in use). Status compares only versions found on this PC; nothing is looked up online unless you click Check online.' 9))
 $pkgGrid=Grid-New; Tab-Layout $packagesTab $pkgGrid $pkgBar
 # Cleanup
 $cleanupTab=Tab-New 'Cleanup' 'Clean up' 'Free up space safely. Nothing is deleted until you confirm.' 0xEA99 'Clean up'; $cleanupBar=Panel-Flow 'TopDown'; $cleanupBar.WrapContents=$false
@@ -1750,19 +1756,27 @@ function Load-PackageCache {
     $p=Get-PackageCachePath
     if(Test-Path -LiteralPath $p){ try{ $script:pkgCache=@(ConvertFrom-JsonArray (Get-Content -LiteralPath $p -Raw)); Show-Packages }catch{ } }
 }
+$script:pkgSizes=@{}
 function Show-Packages {
     if($null -eq $script:pkgCache){ return }
     $term=$pkgFilter.Text.Trim(); $eco=[string]$pkgEco.SelectedItem; $scope=[string]$pkgScope.SelectedItem
-    $rows=@(foreach($r in $script:pkgCache){
+    $severalOnly=([string]$pkgShow.SelectedItem -eq 'Several versions only')
+    $all=@(Add-PackageStatus $script:pkgCache)
+    $rows=@(foreach($r in $all){
         if($eco -ne 'All' -and [string]$r.Ecosystem -ne $eco){ continue }
         if($scope -ne 'All places' -and [string]$r.Scope -ne $scope){ continue }
+        if($severalOnly -and -not [string]$r.Status){ continue }
         if($term -and ([string]$r.Name).IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -lt 0 -and ([string]$r.Owner).IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -lt 0){ continue }
-        $r
+        $f=if($r.PSObject.Properties['Folder']){[string]$r.Folder}else{''}
+        $sz=if($f -and $script:pkgSizes.ContainsKey($f)){$script:pkgSizes[$f]}else{''}
+        $r | Add-Member -NotePropertyName Size -NotePropertyValue $sz -PassThru
     })
-    $rows=@($rows | Sort-Object { [string]$_.Ecosystem },{ [string]$_.Name })
-    Fill-Grid $pkgGrid $rows @('Name','Version','Ecosystem','Scope','Owner','Location') 3000
+    $rows=@($rows | Sort-Object { [string]$_.Ecosystem },{ [string]$_.Name },{ [string]$_.Owner })
+    Fill-Grid $pkgGrid $rows @('Name','Version','Status','Size','Ecosystem','Scope','Owner','Location','Folder') 3000
+    if($pkgGrid.Columns.Contains('Folder')){ $pkgGrid.Columns['Folder'].Visible=$false }
     $by=@($script:pkgCache | Group-Object { [string]$_.Ecosystem } | Sort-Object Count -Descending | ForEach-Object { "$($_.Name) $($_.Count)" })
-    $pkgInfo.Text="$($rows.Count) shown of $(@($script:pkgCache).Count) found  |  $($by -join ',  ')"
+    $several=@($all | Where-Object { [string]$_.Status } | ForEach-Object { Get-PackageKey $_ } | Sort-Object -Unique).Count
+    $pkgInfo.Text="$($rows.Count) shown of $(@($script:pkgCache).Count) found  |  $($by -join ',  ')  |  $several package(s) installed at several versions"
 }
 function Start-PackageScan {
     Start-Task 'Reading installed packages (read-only)' ('& '+(Quote-PS (Join-Path $engine 'List-Packages.ps1'))+' -ResultFolder __TASK_FOLDER__') {
@@ -1776,6 +1790,47 @@ function Start-PackageScan {
 function Open-SelectedPackageFolder {
     if($pkgGrid.SelectedRows.Count -ne 1){ throw 'Select one package first.' }
     Open-Local ([string]$pkgGrid.SelectedRows[0].Cells['Location'].Value)
+}
+# The package under the selected row (name + type), as a row object for the engine helpers.
+function Get-SelectedPackageRow {
+    if($pkgGrid.SelectedRows.Count -ne 1){ throw 'Select one package first.' }
+    $c=$pkgGrid.SelectedRows[0].Cells
+    [pscustomobject]@{ Ecosystem=[string]$c['Ecosystem'].Value; Name=[string]$c['Name'].Value; Version=[string]$c['Version'].Value; Scope=[string]$c['Scope'].Value; Owner=[string]$c['Owner'].Value; Folder=[string]$c['Folder'].Value }
+}
+function Show-PackageUsers {
+    $sel=Get-SelectedPackageRow
+    Show-TextDialog 'Which projects use this package' (Get-PackageUsageText $script:pkgCache $sel) | Out-Null
+}
+function Measure-SelectedPackage {
+    $sel=Get-SelectedPackageRow
+    $users=@(Get-PackageUsers $script:pkgCache $sel | Where-Object { $_.PSObject.Properties['Folder'] -and [string]$_.Folder } | Select-Object -First 60)
+    if(-not $users.Count){ throw 'This list was made by an older version. Click Scan packages first.' }
+    $old=$form.Cursor; $form.Cursor=[Windows.Forms.Cursors]::WaitCursor
+    $total=[long]0; $partial=$false; $notes=@()
+    try {
+        foreach($u in $users){
+            $r=Get-PackageSize $u
+            $script:pkgSizes[[string]$u.Folder]=$r.Text
+            $total+=$r.Bytes; if($r.Partial){ $partial=$true; if($r.Note -and $notes -notcontains $r.Note){ $notes+=$r.Note } }
+        }
+    } finally { $form.Cursor=$old }
+    Show-Packages
+    for($i=0;$i -lt $pkgGrid.Rows.Count;$i++){ if([string]$pkgGrid.Rows[$i].Cells['Name'].Value -eq $sel.Name -and [string]$pkgGrid.Rows[$i].Cells['Ecosystem'].Value -eq $sel.Ecosystem){ $pkgGrid.Rows[$i].Selected=$true; break } }
+    $msg="$($sel.Name): $(Format-Size $total) in $($users.Count) place(s)"+$(if($partial){' (a lower bound: '+($notes -join ' ')+')'}else{''})+'. Shared Python/Node files may be counted once per place.'
+    Set-Status $msg $(if($partial){'warn'}else{'good'})
+}
+function Check-PackageOnline {
+    $sel=Get-SelectedPackageRow
+    if(@('Python','Node') -notcontains $sel.Ecosystem){ throw "Online check works for Python and Node packages only, not $($sel.Ecosystem)." }
+    $host2=if($sel.Ecosystem -eq 'Python'){'pypi.org'}else{'registry.npmjs.org'}
+    if(-not (Ask "Look up the newest version of '$($sel.Name)' online?`r`n`r`nThis connects to $host2 and sends only the package name. Nothing is installed or changed.`r`n`r`nThe rest of this page never uses the network.")){ return }
+    $old=$form.Cursor; $form.Cursor=[Windows.Forms.Cursors]::WaitCursor
+    try { $latest=Get-LatestPackageVersion $sel.Ecosystem $sel.Name } finally { $form.Cursor=$old }
+    $local=@(Get-PackageUsers $script:pkgCache $sel | Where-Object { Test-PackageInVersionScope $_ } | ForEach-Object { [string]$_.Version } | Sort-Object -Unique)
+    $lines=@("Newest published version of $($sel.Name): $latest","On this PC: $(if($local.Count){$local -join ', '}else{'(no version known)'})")
+    $behind=@($local | Where-Object { (Compare-PackageVersion $_ $latest) -lt 0 })
+    $lines+=if($behind.Count){"Older than the newest: $($behind -join ', '). This app does not update anything; update from the project that uses it."}else{'Everything on this PC is at the newest version (or newer).'}
+    Alert ($lines -join "`r`n")
 }
 function Copy-PackageList {
     if($pkgGrid.Rows.Count -eq 0){ throw 'Nothing to copy yet. Click Scan packages first.' }
@@ -1897,6 +1952,7 @@ function New-Shortcut {
 $pkgFilter.Add_TextChanged({ try{ Show-Packages }catch{ Set-Status $_.Exception.Message 'warn' } })
 $pkgEco.Add_SelectedIndexChanged({ try{ Show-Packages }catch{ Set-Status $_.Exception.Message 'warn' } })
 $pkgScope.Add_SelectedIndexChanged({ try{ Show-Packages }catch{ Set-Status $_.Exception.Message 'warn' } })
+$pkgShow.Add_SelectedIndexChanged({ try{ Show-Packages }catch{ Set-Status $_.Exception.Message 'warn' } })
 $tabs.Add_SelectedIndexChanged({ try{ if($tabs.SelectedTab -eq $packagesTab -and $null -eq $script:pkgCache){ Load-PackageCache; if($null -eq $script:pkgCache -and -not $env:PCC_SMOKE_RESULT){ Start-PackageScan } } }catch{ } })
 $appFilter.Add_TextChanged({ try{ Show-Apps }catch{ Set-Status $_.Exception.Message 'warn' } })
 $appSystem.Add_CheckedChanged({ try{ Show-Apps }catch{ Set-Status $_.Exception.Message 'warn' } })

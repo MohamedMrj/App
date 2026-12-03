@@ -613,8 +613,88 @@ Describe 'Package inventory (1.6.0, read only)' {
         { Get-PackageInventory -ProjectRoots @('Z:\none') -DevRoot 'Z:\dev' -UserProfile 'Z:\u' -AppData 'Z:\a' -LocalAppData 'Z:\l' | Out-Null } | Should Not Throw
         Test-Path "$nm\left-pad\package.json" | Should Be $true
     }
-    It 'contains no command that runs a package tool or changes files' {
+    It 'contains no command that runs a package tool, changes files or uses the network' {
         $src = Get-Content -LiteralPath "$engine\Packages.ps1" -Raw
-        $src | Should Not Match 'Start-Process|Invoke-Expression|& (pip|npm|uv|pnpm)|Remove-Item|Set-Content|WriteAll|New-Item'
+        $src | Should Not Match 'Start-Process|Invoke-Expression|& (pip|npm|uv|pnpm)|Remove-Item|Set-Content|WriteAll|New-Item|Invoke-RestMethod|Invoke-WebRequest|WebClient|HttpClient|Net\.Sockets'
+    }
+}
+
+Describe 'Package inventory extras (versions, users, places, sizes)' {
+    . "$engine\Common.ps1"
+    . "$engine\Packages.ps1"
+    . "$engine\PackagesOnline.ps1"
+    $base = Join-Path $TestDrive 'pk2'
+    $user = "$base\User"; $appd = "$base\Roaming"; $loc = "$base\Local"; $dev = "$base\Dev"
+    # Same package at two versions in two projects, a third project with the newer one.
+    foreach ($p in @(@('a', '2.31.0'), @('b', '2.32.0'), @('c', '2.32.0'))) {
+        New-Item -ItemType Directory -Path "$base\Projects\$($p[0])\.venv\Lib\site-packages\requests-$($p[1]).dist-info", "$base\Projects\$($p[0])\.venv\Lib\site-packages\requests" -Force | Out-Null
+    }
+    [IO.File]::WriteAllText("$base\Projects\a\.venv\Lib\site-packages\requests\x.py", '12345')
+    [IO.File]::WriteAllText("$base\Projects\a\.venv\Lib\site-packages\requests-2.31.0.dist-info\top_level.txt", "requests`r`n")
+    [IO.File]::WriteAllText("$base\Projects\a\.venv\Lib\site-packages\requests-2.31.0.dist-info\RECORD", '1234567890')
+    # pipx, pip --user, conda (base and a named env), duplicate path given twice
+    New-Item -ItemType Directory -Path "$user\.local\pipx\venvs\black\Lib\site-packages\black-24.1.0.dist-info", "$appd\Python\Python312\site-packages\six-1.16.0.dist-info",
+        "$user\miniconda3\Lib\site-packages\numpy-1.26.0.dist-info", "$user\miniconda3\envs\ml\Lib\site-packages\scipy-1.11.0.dist-info" -Force | Out-Null
+    $rows = @(Get-PackageInventory -ProjectRoots @("$base\Projects") -DevRoot $dev -UserProfile $user -AppData $appd -LocalAppData $loc -PipxHome "$user\.local\pipx")
+    It 'finds Python packages in pipx, pip --user and conda, each only once' {
+        (@($rows | Where-Object { $_.Owner -eq 'pipx: black' })).Count | Should Be 1
+        (@($rows | Where-Object { $_.Name -eq 'six' })[0]).Scope | Should Be 'User'
+        (@($rows | Where-Object { $_.Name -eq 'numpy' })[0]).Owner | Should Be 'conda: miniconda3 (base)'
+        (@($rows | Where-Object { $_.Name -eq 'scipy' })[0]).Owner | Should Be 'conda: miniconda3\ml'
+    }
+    It 'compares versions as numbers and treats pre-releases as older' {
+        Compare-PackageVersion '1.10.0' '1.9.0' | Should Be 1
+        Compare-PackageVersion '2.0' '2.0.0' | Should Be 0
+        Compare-PackageVersion '2.0rc1' '2.0' | Should Be -1
+        Compare-PackageVersion '3.0.0-beta.2' '3.0.0' | Should Be -1
+        Compare-PackageVersion '1.0.0' '1.0.1' | Should Be -1
+        Compare-PackageVersion '20.1.0' '9.9.9' | Should Be 1
+    }
+    It 'flags older and newest copies of the same package without any network' {
+        $st = @(Add-PackageStatus $rows | Where-Object { $_.Name -eq 'requests' })
+        $st.Count | Should Be 3
+        (@($st | Where-Object { $_.Version -eq '2.31.0' })[0]).Status | Should Be 'Older: newest on this PC is 2.32.0'
+        (@($st | Where-Object { $_.Owner -eq 'b' })[0]).Status | Should Be 'Newest of 2 versions'
+        (@(Add-PackageStatus $rows | Where-Object { $_.Name -eq 'six' })[0]).Status | Should Be ''
+    }
+    It 'does not call caches or interpreters duplicates' {
+        $x = @((New-PackageRow 'Python' 'cpython (interpreter)' '3.12.4' 'Interpreter' 'uv' 'L' 'F'), (New-PackageRow 'Python' 'cpython (interpreter)' '3.11.0' 'Interpreter' 'uv' 'L' 'F'))
+        (@(Add-PackageStatus $x | Where-Object { $_.Status }).Count) | Should Be 0
+    }
+    It 'treats Python names that differ only by - _ . and case as one package' {
+        (Get-PackageKey (New-PackageRow 'Python' 'Typing_Extensions' '1' 'Project' 'a' 'L')) | Should Be (Get-PackageKey (New-PackageRow 'Python' 'typing-extensions' '2' 'Project' 'b' 'L'))
+    }
+    It 'lists every project that uses a package, with versions' {
+        $row = @($rows | Where-Object { $_.Name -eq 'requests' })[0]
+        $users = @(Get-PackageUsers $rows $row)
+        $users.Count | Should Be 3
+        $txt = Get-PackageUsageText $rows $row
+        $txt | Should Match '2 different versions'
+        $txt | Should Match '2\.31\.0'
+    }
+    It 'measures a Python package from dist-info and top_level.txt, and reports a missing folder' {
+        $a = @($rows | Where-Object { $_.Name -eq 'requests' -and $_.Owner -eq 'a' })[0]
+        $s = Get-PackageSize $a
+        $s.Bytes | Should Be 25
+        $s.Partial | Should Be $false
+        (Get-PackageSize (New-PackageRow 'Python' 'gone' '1' 'Project' 'x' 'L' "$base\nothing")).Text | Should Be 'Not found'
+    }
+    It 'says a size is partial when the entry limit is hit' {
+        $s = Get-PackageSize (@($rows | Where-Object { $_.Name -eq 'requests' -and $_.Owner -eq 'a' })[0]) 1
+        $s.Partial | Should Be $true
+        $s.Text | Should Match '^>= '
+    }
+    It 'old cached rows without a Folder still work' {
+        $old = [pscustomobject]@{ Ecosystem = 'Node'; Name = 'x'; Version = '1'; Scope = 'Project'; Owner = 'p'; Location = 'L' }
+        (Get-PackageSize $old).Text | Should Be 'Not found'
+        { Add-PackageStatus @($old) | Out-Null } | Should Not Throw
+    }
+    It 'builds online lookups only for Python and Node, with safe names, and reads the answer' {
+        Get-PackageOnlineUrl 'Python' 'requests' | Should Be 'https://pypi.org/pypi/requests/json'
+        Get-PackageOnlineUrl 'Node' '@types/node' | Should Be 'https://registry.npmjs.org/@types%2Fnode/latest'
+        { Get-PackageOnlineUrl 'Python' 'a b;rm' } | Should Throw
+        { Get-PackageOnlineUrl 'VS Code' 'x.y' } | Should Throw
+        Get-LatestPackageVersion 'Python' 'requests' { param($u) [pscustomobject]@{ info = [pscustomobject]@{ version = '9.9' } } } | Should Be '9.9'
+        Get-LatestPackageVersion 'Node' 'left-pad' { param($u) [pscustomobject]@{ version = '1.3.0' } } | Should Be '1.3.0'
     }
 }
