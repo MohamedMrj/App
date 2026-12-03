@@ -305,3 +305,49 @@ Describe 'Duplicate finder (1.6.0)' {
         Test-Path (Join-Path $root 'sub\copy.bin') | Should Be $true
     }
 }
+
+Describe 'Scheduled storage check (1.6.0)' {
+    $realLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"
+    . "$engine\Scheduled.ps1"
+    It 'validates frequency, weekday and time' {
+        Test-ScheduleSpec 'Weekly' 'Monday' '12:30' | Should Be ''
+        Test-ScheduleSpec 'Daily' '' '7:05' | Should Be ''
+        (Test-ScheduleSpec 'Hourly' '' '12:30') | Should Not Be ''
+        (Test-ScheduleSpec 'Daily' '' '25:00') | Should Not Be ''
+        (Test-ScheduleSpec 'Weekly' 'Funday' '12:30') | Should Not Be ''
+    }
+    It 'warns under the percent or the absolute threshold, not otherwise' {
+        $ok = [pscustomobject]@{ Drive = 'C'; TotalBytes = 1000GB; FreeBytes = 500GB }
+        $pct = [pscustomobject]@{ Drive = 'C'; TotalBytes = 1000GB; FreeBytes = 100GB }
+        $abs = [pscustomobject]@{ Drive = 'C'; TotalBytes = 100GB; FreeBytes = 20GB }
+        @(Get-FreeSpaceAlerts @($ok) 15 30).Count | Should Be 0
+        @(Get-FreeSpaceAlerts @($pct) 15 30).Count | Should Be 1
+        @(Get-FreeSpaceAlerts @($abs) 15 30).Count | Should Be 1
+    }
+    It 'refuses to remove a task outside the app folder' {
+        { Unregister-StorageSchedule -Folder '\Microsoft\Windows\' -Name 'X' } | Should Throw
+    }
+    It 'registers, reads and removes a real task in a test folder' {
+        $folder = '\PCControlCenterTest\'; $name = 'Test ' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+        try {
+            Register-StorageSchedule -Frequency 'Weekly' -Day 'Friday' -Time '03:15' -ScriptPath "$engine\Run-Scheduled.ps1" -Folder $folder -Name $name
+            $i = Get-ScheduleInfo -Folder $folder -Name $name
+            $i.Registered | Should Be $true; $i.Enabled | Should Be $true; $i.NextRun | Should Not BeNullOrEmpty
+            $t = Get-ScheduledTask -TaskPath $folder -TaskName $name
+            $t.Actions[0].Execute | Should Be 'powershell.exe'
+            $t.Principal.RunLevel | Should Be 'Limited'
+        } finally {
+            try { Unregister-StorageSchedule -Folder $folder -Name $name } catch { }
+        }
+        (Get-ScheduleInfo -Folder $folder -Name $name).Registered | Should Be $false
+    }
+    It 'writes a result record when run, without notifying' {
+        $r = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$engine\Run-Scheduled.ps1`"", '-NoNotify', '-SkipAudit') -Wait -PassThru -WindowStyle Hidden
+        $r.ExitCode | Should Be 0
+        $last = Get-LastScheduledResult
+        $last.Outcome | Should Be 'Succeeded'
+    }
+    $env:LOCALAPPDATA = $realLocal
+}

@@ -17,6 +17,8 @@ function Get-PccDefaultSettings {
         ExternalProjectRoots = @('D:\Development\Projects','D:\Development\ArchivedProjects')
         ArchiveRoot = 'D:\Development\ArchivedProjects'
         RestoreRoot = (Join-Path $dev 'ActiveProjects')
+        AlertFreePercent = 15
+        AlertFreeGB = 30
         InactiveDays = 90
         Theme = 'Light'
         ShowAdvanced = $false

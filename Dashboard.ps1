@@ -10,6 +10,7 @@ $engine = Join-Path $PSScriptRoot 'Engine'
 . "$engine\Worker.ps1"
 . "$engine\Projects.ps1"
 . "$engine\Help.ps1"
+. "$engine\Scheduled.ps1"
 $appVersion = $script:PccVersion
 function Alert([string]$message) { [void][Windows.Forms.MessageBox]::Show($message,'PC Control Center','OK','Information') }
 function Ask([string]$message) { [Windows.Forms.MessageBox]::Show($message,'Confirm operation','YesNo','Warning','Button2') -eq [Windows.Forms.DialogResult]::Yes }
@@ -668,6 +669,13 @@ $maintButtons=Panel-Flow; $maintButtons.Dock='Top'; $maintButtons.Padding=New-Ob
 [void](Btn $maintButtons 'Open configuration' { Open-Local (Join-Path $root 'Configuration') } $false)
 [void](Btn $maintButtons 'Tidy old storage checks' { Tidy-OldAudits })
 $maintCard.Tag.Body.Controls.Add($maintButtons)
+$schedCard=New-SettingsCard 'Automatic storage check' 'A quick read-only check of C: on a schedule, using Windows Task Scheduler. No background service.' 215
+$script:scheduleInfo=New-Object Windows.Forms.Label; $script:scheduleInfo.Dock='Top'; $script:scheduleInfo.Height=78; $script:scheduleInfo.Font=New-Object Drawing.Font('Segoe UI',10)
+$schedButtons=Panel-Flow; $schedButtons.Dock='Top'; $schedButtons.Padding=New-Object Windows.Forms.Padding(0)
+[void](Primary (Btn $schedButtons 'Set up...' { Enable-AutoCheck } $false))
+$script:scheduleOff=Btn $schedButtons 'Turn off' { Disable-AutoCheck } $false
+[void](Btn $schedButtons 'Run check now' { Start-AutoCheckNow })
+$schedCard.Tag.Body.Controls.Add($schedButtons); $schedCard.Tag.Body.Controls.Add($script:scheduleInfo)
 $aboutCard=New-SettingsCard 'About' '' 150
 $aboutText=New-Object Windows.Forms.Label; $aboutText.Dock='Fill'; $aboutText.Name='muted'
 $aboutText.Text="PC Control Center $appVersion. Runs locally: no service, no network listener, and nothing is ever deleted without your confirmation.`r`nApplication: $PSScriptRoot`r`nData: $root (Logs, Archives, Configuration)`r`nThe previous version 1.2.0 remains available in PC-Control-Center-v1.2.0."
@@ -685,6 +693,51 @@ function Tidy-OldAudits {
     $r=Remove-AuditRuns $plan $auditRoot
     Refresh-All
     Alert "Removed $($r.Removed) old storage check(s), freed about $(Format-Size $r.Bytes)."
+}
+# ---- Automatic storage check (Windows Task Scheduler) -------------------------
+function Refresh-ScheduleInfo {
+    $i=Get-ScheduleInfo
+    $last=Get-LastScheduledResult
+    $lines=@()
+    if($i.Registered){ $lines+="Automatic check: $($i.Summary).$(if($i.NextRun){' Next run: '+$i.NextRun.ToString('ddd d MMM, HH:mm')+'.'})" } else { $lines+='Automatic check: off. Nothing runs in the background.' }
+    if($last){ $lines+="Last automatic check: $(Format-Ago ([datetime]$last.Finished)) - $($last.Outcome). $($last.Message)" }
+    $lines+="Warns when a drive has under $((Get-PccSettings).AlertFreePercent)% or $((Get-PccSettings).AlertFreeGB) GB free."
+    $script:scheduleInfo.Text=$lines -join "`r`n"
+    $script:scheduleOff.Enabled=$i.Registered
+}
+function Show-ScheduleDialog {
+    $d=New-Object Windows.Forms.Form; $d.Text='Automatic storage check'; $d.Size=New-Object Drawing.Size(430,260); $d.StartPosition='CenterParent'; $d.Font=$font; $d.FormBorderStyle='FixedDialog'; $d.MaximizeBox=$false; $d.MinimizeBox=$false
+    $l1=New-Object Windows.Forms.Label; $l1.Text='How often'; $l1.Location=New-Object Drawing.Point(20,24); $l1.AutoSize=$true
+    $freq=New-Object Windows.Forms.ComboBox; $freq.DropDownStyle='DropDownList'; [void]$freq.Items.AddRange(@('Weekly','Daily')); $freq.SelectedIndex=0; $freq.Location=New-Object Drawing.Point(140,20); $freq.Width=240
+    $l2=New-Object Windows.Forms.Label; $l2.Text='Day'; $l2.Location=New-Object Drawing.Point(20,64); $l2.AutoSize=$true
+    $day=New-Object Windows.Forms.ComboBox; $day.DropDownStyle='DropDownList'; [void]$day.Items.AddRange(@('Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday')); $day.SelectedIndex=0; $day.Location=New-Object Drawing.Point(140,60); $day.Width=240
+    $l3=New-Object Windows.Forms.Label; $l3.Text='Time (HH:MM)'; $l3.Location=New-Object Drawing.Point(20,104); $l3.AutoSize=$true
+    $time=New-Object Windows.Forms.TextBox; $time.Text='12:30'; $time.Location=New-Object Drawing.Point(140,100); $time.Width=80
+    $freq.Add_SelectedIndexChanged({ $day.Enabled=($freq.SelectedItem -eq 'Weekly') })
+    $note=New-Object Windows.Forms.Label; $note.Text="Runs only while you are signed in. It checks C: (read-only), keeps your newest checks and warns you if space is low."; $note.Location=New-Object Drawing.Point(20,140); $note.Size=New-Object Drawing.Size(380,40)
+    $ok=New-Object Windows.Forms.Button; $ok.Text='Turn on'; $ok.DialogResult='OK'; $ok.Location=New-Object Drawing.Point(200,184); $ok.Size=New-Object Drawing.Size(90,32)
+    $cancel=New-Object Windows.Forms.Button; $cancel.Text='Cancel'; $cancel.DialogResult='Cancel'; $cancel.Location=New-Object Drawing.Point(300,184); $cancel.Size=New-Object Drawing.Size(90,32)
+    $d.AcceptButton=$ok; $d.CancelButton=$cancel
+    $d.Controls.AddRange(@($l1,$freq,$l2,$day,$l3,$time,$note,$ok,$cancel))
+    try{ if($d.ShowDialog($form) -ne 'OK'){ return $null }; @{ Frequency=[string]$freq.SelectedItem; Day=[string]$day.SelectedItem; Time=$time.Text.Trim() } } finally { $d.Dispose() }
+}
+function Enable-AutoCheck {
+    $spec=Show-ScheduleDialog
+    if(-not $spec){ return }
+    $err=Test-ScheduleSpec $spec.Frequency $spec.Day $spec.Time
+    if($err){ Alert $err; return }
+    Register-StorageSchedule -Frequency $spec.Frequency -Day $spec.Day -Time $spec.Time -ScriptPath (Join-Path $engine 'Run-Scheduled.ps1')
+    Refresh-ScheduleInfo
+    Alert "Automatic storage check is on ($($spec.Frequency)$(if($spec.Frequency -eq 'Weekly'){', '+$spec.Day}) at $($spec.Time)). You can turn it off here at any time."
+}
+function Disable-AutoCheck {
+    if(-not (Ask 'Turn off the automatic storage check? This removes its Windows scheduled task. Your stored checks stay.')){ return }
+    Unregister-StorageSchedule
+    Refresh-ScheduleInfo
+    Alert 'Automatic storage check is off.'
+}
+function Start-AutoCheckNow {
+    Start-Task 'Automatic check (test run)' ('& '+(Quote-PS (Join-Path $engine 'Run-Scheduled.ps1'))+' -NoNotify') { param($f) Refresh-ScheduleInfo; Refresh-All } '' $true
 }
 function Start-SelfTest {
     $runner=Join-Path $PSScriptRoot 'Tests\Run-Tests.ps1'
@@ -1070,6 +1123,11 @@ function Refresh-Home {
         if(-not $latest){ Add-Attention 'warn' 'No storage check yet. Run one to start tracking changes.' 'Check now' { Run-Audit $true }; $n++ }
         elseif($lastAge.TotalDays -gt 7){ Add-Attention 'warn' "Last storage check was $(Format-Ago (Get-AuditTime $latest))." 'Check now' { Run-Audit $true }; $n++ }
         if(-not $ext.VolumeGuid){ Add-Attention 'warn' 'External drive not set up. Register it to archive projects safely.' 'Settings' { $tabs.SelectedTab=$settingsTab }; $n++ }
+        $schedLast=Get-LastScheduledResult
+        if($schedLast -and ([datetime]$schedLast.Finished) -gt (Get-Date).AddDays(-14)){
+            if([string]$schedLast.Outcome -ne 'Succeeded'){ Add-Attention 'warn' 'The last automatic storage check did not finish.' 'Settings' { $tabs.SelectedTab=$settingsTab }; $n++ }
+            elseif(@($schedLast.Alerts).Count){ Add-Attention 'warn' ([string]@($schedLast.Alerts)[0]+' (automatic check)') 'Free up' { $tabs.SelectedTab=$cleanupTab }; $n++ }
+        }
         if($dirty.Count){ Add-Attention 'warn' "$($dirty.Count) project(s) have uncommitted or unpushed Git work." 'Projects' { $projectView.SelectedIndex=0; $tabs.SelectedTab=$projectsTab }; $n++ }
         $inactive=@($proj | Where-Object { (Get-Prop $_ 'Inactive') -and [string](Get-Prop $_ 'Location') -eq 'Active (C:)' })
         if($inactive.Count){ $ib=[long]0; foreach($p in $inactive){$ib+=[long](Get-Prop $p 'TotalBytes')}; Add-Attention 'info' "$($inactive.Count) project(s) on C: unused for $($settings.InactiveDays)+ days ($(Format-Size $ib)). Consider archiving." 'Projects' { $tabs.SelectedTab=$projectsTab }; $n++ }
@@ -1387,6 +1445,7 @@ function Refresh-All {
     } finally { $form.Cursor=[Windows.Forms.Cursors]::Default }
 }
 function Refresh-ExternalInfo {
+    try{ Refresh-ScheduleInfo }catch{ }
     $ext=(Get-PccSettings).ExternalDrive
     $extInfo.Text=if($ext.VolumeGuid){"Registered: $($ext.Letter):  '$($ext.Label)'  (volume {$($ext.VolumeGuid)}, serial $($ext.SerialNumber)).  Status: $(if(Test-ExternalDrive){'connected'}else{'offline'})."}else{'No drive registered yet. Connect your external drive and click Register connected drive.'}
 }
