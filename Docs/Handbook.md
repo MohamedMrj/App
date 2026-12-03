@@ -190,6 +190,7 @@ Before **Remove local copy**, close VS Code, terminals, dev servers and Unity fo
 **Refresh tools** displays known executables found on PATH. **uv Python versions**, **uv tools**, **npm global packages**, **npm locations**, and **VS Code extensions** inspect their respective tools; results appear in Activity. Restart the dashboard after installing tools or updating PATH. A generic `python.exe` not found on PATH does not mean your verified `python3.12` or uv-managed Python is broken.
 
 ### System and Activity
+**Health check** (System page) is read-only and needs no administrator rights. It reports disk health, Microsoft Defender and firewall state, how old the virus definitions are, when Windows last updated, whether a restart is pending, time since restart and the programs that start with Windows. Each line is OK, Warning or Attention; anything the app cannot read says Unavailable (never OK).
 
 System provides Windows shortcuts: **Installed apps**, **Storage settings**, **Windows Update**, **Startup apps**. **Preview optimization** and **Apply optimization** open an elevated console. Do not reapply optimization routinely; it was already performed. Review output and keep restore-point safeguards. **Optimization logs** opens `%LOCALAPPDATA%\WindowsOptimization`. **Portable apps folder** opens C:\Software\Portable (it pointed at D: in v1.2.0). **Original baseline inventory** opens imported records; **Dashboard files** opens the installed source folder.
 

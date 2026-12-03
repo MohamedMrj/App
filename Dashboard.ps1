@@ -593,6 +593,7 @@ $systemTab=Tab-New 'System' 'System' 'Windows settings, maintenance and optimiza
 $systemBody=Panel-Flow 'TopDown'; $systemBody.AutoSize=$false; $systemBody.WrapContents=$false; $systemBody.AutoScroll=$true
 $systemBody.Controls.Add((Text-Label 'Windows controls' 16 $true))
 $sysRow=Panel-Flow; $systemBody.Controls.Add($sysRow)
+[void](Primary (Btn $sysRow 'Health check' { Start-HealthCheck } $false))
 [void](Btn $sysRow 'Installed apps' { Start-Process 'ms-settings:appsfeatures' } $false)
 [void](Btn $sysRow 'Storage settings' { Start-Process 'ms-settings:storagesense' } $false)
 [void](Btn $sysRow 'Windows Update' { Start-Process 'ms-settings:windowsupdate' } $false)
@@ -1464,6 +1465,18 @@ function Start-DevCachePreview {
             $freed=[long]0; foreach($x in $r){ $freed+=[long]$x.FreedBytes }
             Alert "Done. You freed about $(Format-Size $freed)."
         } 'Cancelling is safe. Each tool finishes or stops on its own.' $true
+    } '' $true
+}
+# ---- System health check (read-only) -----------------------------------------
+function Start-HealthCheck {
+    Start-Task 'Checking system health (read-only)' ('& '+(Quote-PS (Join-Path $engine 'Check-System.ps1'))+' -ResultFolder __TASK_FOLDER__') {
+        param($folder)
+        $rows=@(ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $folder 'SystemHealth.json') -Raw))
+        $main=@($rows | Where-Object { $_.Status -ne 'Info' })
+        $bad=@($main | Where-Object { $_.Status -eq 'Attention' }).Count; $warn=@($main | Where-Object { $_.Status -eq 'Warning' }).Count
+        $head=if($bad){"$bad thing(s) need attention."}elseif($warn){"$warn thing(s) are worth a look."}else{'Everything that could be checked looks fine.'}
+        $lines=@(foreach($r in $main){ "[{0}]  {1}: {2}`r`n        {3}" -f $r.Status,$r.Area,$r.Item,$r.Detail })
+        [void](Show-TextDialog 'System health' (($head,'')+$lines -join "`r`n") 'Close' '')
     } '' $true
 }
 function Cleanup-Action([bool]$apply){

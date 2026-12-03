@@ -242,3 +242,17 @@ Describe 'Dev cache clean-up (1.6.0)' {
     }
     $env:LOCALAPPDATA = $realLocal
 }
+
+Describe 'System health check (1.6.0)' {
+    . "$engine\SystemHealth.ps1"
+    It 'rates ages against warning and attention limits' {
+        Get-AgeStatus 1 3 14 | Should Be 'OK'
+        Get-AgeStatus 3 3 14 | Should Be 'Warning'
+        Get-AgeStatus 20 3 14 | Should Be 'Attention'
+    }
+    It 'returns rows with an area, item, status and detail, and never throws' {
+        $rows = @(Get-SystemHealth)
+        $rows.Count | Should BeGreaterThan 3
+        foreach ($r in $rows) { (@('OK','Info','Warning','Attention','Unavailable') -contains $r.Status) | Should Be $true }
+    }
+}
