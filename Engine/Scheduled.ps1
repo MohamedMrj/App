@@ -29,11 +29,11 @@ function Get-FreeSpaceAlerts($Drives, [double]$MinPercent = 15, [double]$MinGB =
 
 function Get-ScheduleInfo {
     param([string]$Folder = $script:ScheduleFolder, [string]$Name = $script:ScheduleName)
-    $r = [pscustomobject]@{ Registered = $false; Enabled = $false; NextRun = $null; LastRun = $null; LastResult = $null; Summary = 'Off' }
+    $r = [pscustomobject]@{ Registered = $false; Enabled = $false; NextRun = $null; LastRun = $null; LastResult = $null; Summary = 'Off'; Full = $false }
     try {
         $t = Get-ScheduledTask -TaskPath $Folder -TaskName $Name -ErrorAction Stop
         $i = Get-ScheduledTaskInfo -InputObject $t -ErrorAction Stop
-        $r.Registered = $true; $r.Enabled = ($t.State -ne 'Disabled')
+        $r.Registered = $true; $r.Enabled = ($t.State -ne 'Disabled'); $r.Full = ([string]$t.Actions[0].Arguments -match ' -Full\b')
         if ($i.NextRunTime -and $i.NextRunTime.Year -gt 2000) { $r.NextRun = $i.NextRunTime }
         if ($i.LastRunTime -and $i.LastRunTime.Year -gt 2000) { $r.LastRun = $i.LastRunTime; $r.LastResult = $i.LastTaskResult }
         $r.Summary = if ($r.Enabled) { 'On' } else { 'Paused' }
@@ -44,7 +44,7 @@ function Get-ScheduleInfo {
 function Register-StorageSchedule {
     param(
         [Parameter(Mandatory)][string]$Frequency, [string]$Day = 'Monday', [Parameter(Mandatory)][string]$Time,
-        [Parameter(Mandatory)][string]$ScriptPath,
+        [Parameter(Mandatory)][string]$ScriptPath, [switch]$Full,
         [string]$Folder = $script:ScheduleFolder, [string]$Name = $script:ScheduleName
     )
     $err = Test-ScheduleSpec $Frequency $Day $Time
@@ -52,7 +52,7 @@ function Register-StorageSchedule {
     if (-not (Test-Path -LiteralPath $ScriptPath -PathType Leaf)) { throw "Script not found: $ScriptPath" }
     $at = [datetime]::ParseExact($Time, 'H:mm', [Globalization.CultureInfo]::InvariantCulture)
     $trigger = if ($Frequency -eq 'Daily') { New-ScheduledTaskTrigger -Daily -At $at } else { New-ScheduledTaskTrigger -Weekly -DaysOfWeek $Day -At $at }
-    $arg = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $ScriptPath + '"'
+    $arg = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $ScriptPath + '"' + $(if ($Full) { ' -Full' } else { '' })
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2)
     $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited

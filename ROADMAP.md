@@ -10,7 +10,7 @@ The priorities are the owner's. Each item ships with tests, an updated handbook 
 | 4 | Duplicate File Finder | **Done in 1.6.0** (personal folders, Recycle Bin removal). Folder choice and keep rules added later in 1.6.0. Original plan: size grouping, then partial hash, then full SHA-256; hard-link detection; approved roots only; Recycle Bin deletion |
 | 5 | Leftover Detector | **Report-only version done in 1.6.0.** Next: more evidence (leftover registry keys, services, scheduled tasks), per-item details. Original plan: evidence-based candidates with confidence levels; uses install snapshots and uninstall registry data |
 | 6 | Storage Explorer | **Started in 1.5.0:** Browse folders (drill-down by size with share bars). Planned: logical vs allocated size, folder growth over time, treemap |
-| 7 | Scheduled audits | **Done in 1.6.0** (daily or weekly quick check, retention, low-space warning, notification). Next: full scans, more thresholds. Original plan: Task Scheduler (no service), quick/full scans, retention, thresholds, notifications |
+| 7 | Scheduled audits | **Done in 1.6.0** (daily or weekly quick check, retention, low-space warning, notification). Full scans added later in 1.6.0. Next: more thresholds. Original plan: Task Scheduler (no service), quick/full scans, retention, thresholds, notifications |
 | 8 | System & Safety Center | **Started in 1.6.0:** read-only health check. Planned: processes, startup, drivers, update status, disk health, restore points, config backups |
 | — | UI | Planned: left navigation in the order above, dark theme, charts |
 

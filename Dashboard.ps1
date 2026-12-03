@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 # PC Control Center - local Windows Forms UI, no network listener or resident service.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -681,7 +681,7 @@ $maintButtons=Panel-Flow; $maintButtons.Dock='Top'; $maintButtons.Padding=New-Ob
 [void](Btn $maintButtons 'Tidy old storage checks' { Tidy-OldAudits })
 [void](Btn $maintButtons 'Run setup again' { Show-SetupWizard $false })
 $maintCard.Tag.Body.Controls.Add($maintButtons)
-$schedCard=New-SettingsCard 'Automatic storage check' 'A quick read-only check of C: on a schedule, using Windows Task Scheduler. No background service.' 215
+$schedCard=New-SettingsCard 'Automatic storage check' 'A read-only storage check on a schedule (quick: C: only, or full: all connected drives), using Windows Task Scheduler. No background service.' 215
 $script:scheduleInfo=New-Object Windows.Forms.Label; $script:scheduleInfo.Dock='Top'; $script:scheduleInfo.Height=78; $script:scheduleInfo.Font=New-Object Drawing.Font('Segoe UI',10)
 $schedButtons=Panel-Flow; $schedButtons.Dock='Top'; $schedButtons.Padding=New-Object Windows.Forms.Padding(0)
 [void](Primary (Btn $schedButtons 'Set up...' { Enable-AutoCheck } $false))
@@ -711,36 +711,38 @@ function Refresh-ScheduleInfo {
     $i=Get-ScheduleInfo
     $last=Get-LastScheduledResult
     $lines=@()
-    if($i.Registered){ $lines+="Automatic check: $($i.Summary).$(if($i.NextRun){' Next run: '+$i.NextRun.ToString('ddd d MMM, HH:mm')+'.'})" } else { $lines+='Automatic check: off. Nothing runs in the background.' }
+    if($i.Registered){ $lines+="Automatic $(if($i.Full){'full'}else{'quick'}) check: $($i.Summary).$(if($i.NextRun){' Next run: '+$i.NextRun.ToString('ddd d MMM, HH:mm')+'.'})" } else { $lines+='Automatic check: off. Nothing runs in the background.' }
     if($last){ $lines+="Last automatic check: $(Format-Ago ([datetime]$last.Finished)) - $($last.Outcome). $($last.Message)" }
     $lines+="Warns when a drive has under $((Get-PccSettings).AlertFreePercent)% or $((Get-PccSettings).AlertFreeGB) GB free."
     $script:scheduleInfo.Text=$lines -join "`r`n"
     $script:scheduleOff.Enabled=$i.Registered
 }
 function Show-ScheduleDialog {
-    $d=New-Object Windows.Forms.Form; $d.Text='Automatic storage check'; $d.Size=New-Object Drawing.Size(430,260); $d.StartPosition='CenterParent'; $d.Font=$font; $d.FormBorderStyle='FixedDialog'; $d.MaximizeBox=$false; $d.MinimizeBox=$false
+    $d=New-Object Windows.Forms.Form; $d.Text='Automatic storage check'; $d.Size=New-Object Drawing.Size(430,320); $d.StartPosition='CenterParent'; $d.Font=$font; $d.FormBorderStyle='FixedDialog'; $d.MaximizeBox=$false; $d.MinimizeBox=$false
     $l1=New-Object Windows.Forms.Label; $l1.Text='How often'; $l1.Location=New-Object Drawing.Point(20,24); $l1.AutoSize=$true
     $freq=New-Object Windows.Forms.ComboBox; $freq.DropDownStyle='DropDownList'; [void]$freq.Items.AddRange(@('Weekly','Daily')); $freq.SelectedIndex=0; $freq.Location=New-Object Drawing.Point(140,20); $freq.Width=240
     $l2=New-Object Windows.Forms.Label; $l2.Text='Day'; $l2.Location=New-Object Drawing.Point(20,64); $l2.AutoSize=$true
     $day=New-Object Windows.Forms.ComboBox; $day.DropDownStyle='DropDownList'; [void]$day.Items.AddRange(@('Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday')); $day.SelectedIndex=0; $day.Location=New-Object Drawing.Point(140,60); $day.Width=240
     $l3=New-Object Windows.Forms.Label; $l3.Text='Time (HH:MM)'; $l3.Location=New-Object Drawing.Point(20,104); $l3.AutoSize=$true
     $time=New-Object Windows.Forms.TextBox; $time.Text='12:30'; $time.Location=New-Object Drawing.Point(140,100); $time.Width=80
+    $l4=New-Object Windows.Forms.Label; $l4.Text='How thorough'; $l4.Location=New-Object Drawing.Point(20,144); $l4.AutoSize=$true
+    $scope=New-Object Windows.Forms.ComboBox; $scope.DropDownStyle='DropDownList'; [void]$scope.Items.AddRange(@('Quick (C: only, about a minute)','Full (all connected drives, slower)')); $scope.SelectedIndex=0; $scope.Location=New-Object Drawing.Point(140,140); $scope.Width=240
     $freq.Add_SelectedIndexChanged({ $day.Enabled=($freq.SelectedItem -eq 'Weekly') })
-    $note=New-Object Windows.Forms.Label; $note.Text="Runs only while you are signed in. It checks C: (read-only), keeps your newest checks and warns you if space is low."; $note.Location=New-Object Drawing.Point(20,140); $note.Size=New-Object Drawing.Size(380,40)
-    $ok=New-Object Windows.Forms.Button; $ok.Text='Turn on'; $ok.DialogResult='OK'; $ok.Location=New-Object Drawing.Point(200,184); $ok.Size=New-Object Drawing.Size(90,32)
-    $cancel=New-Object Windows.Forms.Button; $cancel.Text='Cancel'; $cancel.DialogResult='Cancel'; $cancel.Location=New-Object Drawing.Point(300,184); $cancel.Size=New-Object Drawing.Size(90,32)
+    $note=New-Object Windows.Forms.Label; $note.Text="Runs only while you are signed in. The check is read-only. It keeps your newest checks and warns you if space is low. A full check also reads the external drive when it is connected, and can take a long time on a slow disk."; $note.Location=New-Object Drawing.Point(20,184); $note.Size=New-Object Drawing.Size(380,40)
+    $ok=New-Object Windows.Forms.Button; $ok.Text='Turn on'; $ok.DialogResult='OK'; $ok.Location=New-Object Drawing.Point(200,236); $ok.Size=New-Object Drawing.Size(90,32)
+    $cancel=New-Object Windows.Forms.Button; $cancel.Text='Cancel'; $cancel.DialogResult='Cancel'; $cancel.Location=New-Object Drawing.Point(300,236); $cancel.Size=New-Object Drawing.Size(90,32)
     $d.AcceptButton=$ok; $d.CancelButton=$cancel
-    $d.Controls.AddRange(@($l1,$freq,$l2,$day,$l3,$time,$note,$ok,$cancel))
-    try{ if($d.ShowDialog($form) -ne 'OK'){ return $null }; @{ Frequency=[string]$freq.SelectedItem; Day=[string]$day.SelectedItem; Time=$time.Text.Trim() } } finally { $d.Dispose() }
+    $d.Controls.AddRange(@($l1,$freq,$l2,$day,$l3,$time,$l4,$scope,$note,$ok,$cancel))
+    try{ if($d.ShowDialog($form) -ne 'OK'){ return $null }; @{ Frequency=[string]$freq.SelectedItem; Day=[string]$day.SelectedItem; Time=$time.Text.Trim(); Full=($scope.SelectedIndex -eq 1) } } finally { $d.Dispose() }
 }
 function Enable-AutoCheck {
     $spec=Show-ScheduleDialog
     if(-not $spec){ return }
     $err=Test-ScheduleSpec $spec.Frequency $spec.Day $spec.Time
     if($err){ Alert $err; return }
-    Register-StorageSchedule -Frequency $spec.Frequency -Day $spec.Day -Time $spec.Time -ScriptPath (Join-Path $engine 'Run-Scheduled.ps1')
+    Register-StorageSchedule -Frequency $spec.Frequency -Day $spec.Day -Time $spec.Time -ScriptPath (Join-Path $engine 'Run-Scheduled.ps1') -Full:([bool]$spec.Full)
     Refresh-ScheduleInfo
-    Alert "Automatic storage check is on ($($spec.Frequency)$(if($spec.Frequency -eq 'Weekly'){', '+$spec.Day}) at $($spec.Time)). You can turn it off here at any time."
+    Alert "Automatic $(if($spec.Full){'full'}else{'quick'}) storage check is on ($($spec.Frequency)$(if($spec.Frequency -eq 'Weekly'){', '+$spec.Day}) at $($spec.Time)). You can turn it off here at any time."
 }
 function Disable-AutoCheck {
     if(-not (Ask 'Turn off the automatic storage check? This removes its Windows scheduled task. Your stored checks stay.')){ return }
@@ -1958,7 +1960,7 @@ if($env:PCC_SMOKE_RESULT){
             $script:dlgTimer=New-Object Windows.Forms.Timer; $script:dlgTimer.Interval=700
             $script:dlgTimer.Add_Tick({ foreach($f in @([Windows.Forms.Application]::OpenForms)){ if($f -ne $form -and $f.Visible){ try{ $bmp=New-Object Drawing.Bitmap $f.Width,$f.Height; $f.DrawToBitmap($bmp,(New-Object Drawing.Rectangle(0,0,$f.Width,$f.Height))); $bmp.Save((Join-Path $env:PCC_SMOKE_DIALOG_DIR (($f.Text -replace '[^A-Za-z]','')+'.png')),[Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose() }catch{}; $f.DialogResult='Cancel'; $f.Close() } } })
             $script:dlgTimer.Start()
-            foreach($fn in @('Show-DuplicateOptions','(Show-KeepRuleDialog @("C:\Users"))')){ try{ if($fn -like 'Show-*'){ [void](& $fn) } else { [void](Invoke-Expression $fn) }; $lines.Add("DIALOG OK $fn") }catch{ $lines.Add("DIALOG FAIL $fn $($_.Exception.Message)") } }
+            foreach($fn in @('Show-DuplicateOptions','Show-ScheduleDialog','(Show-KeepRuleDialog @("C:\Users"))')){ try{ if($fn -like 'Show-*'){ [void](& $fn) } else { [void](Invoke-Expression $fn) }; $lines.Add("DIALOG OK $fn") }catch{ $lines.Add("DIALOG FAIL $fn $($_.Exception.Message)") } }
             $script:dlgTimer.Stop()
         }
         if($env:PCC_SMOKE_WIZARD_SHOT){ try{ Show-SetupWizard $false; $lines.Add("WIZARD OK shot=$(Test-Path -LiteralPath $env:PCC_SMOKE_WIZARD_SHOT)") }catch{ $lines.Add("WIZARD FAIL $($_.Exception.Message)") } }

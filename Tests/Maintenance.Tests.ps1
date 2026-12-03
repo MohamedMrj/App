@@ -511,3 +511,21 @@ Describe 'Dev big items: WSL, Docker, Unity (1.6.0)' {
         { Get-DevBigItemLocations -WslEntries @() -LocalAppData '' -ProgramFilesDir '' -ProgramDataDir '' | Out-Null } | Should Not Throw
     }
 }
+
+Describe 'Scheduled full check option (1.6.0)' {
+    $realLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"
+    . "$engine\Scheduled.ps1"
+    It 'a full schedule passes -Full and is reported as full; a quick one is not' {
+        $folder = '\PCControlCenterTest\'; $name = 'Test ' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+        try {
+            Register-StorageSchedule -Frequency 'Daily' -Time '04:00' -ScriptPath "$engine\Run-Scheduled.ps1" -Folder $folder -Name $name -Full
+            (Get-ScheduleInfo -Folder $folder -Name $name).Full | Should Be $true
+            (Get-ScheduledTask -TaskPath $folder -TaskName $name).Actions[0].Arguments | Should Match ' -Full$'
+            Register-StorageSchedule -Frequency 'Daily' -Time '04:00' -ScriptPath "$engine\Run-Scheduled.ps1" -Folder $folder -Name $name
+            (Get-ScheduleInfo -Folder $folder -Name $name).Full | Should Be $false
+        } finally { try { Unregister-StorageSchedule -Folder $folder -Name $name } catch { } }
+    }
+    $env:LOCALAPPDATA = $realLocal
+}
