@@ -256,3 +256,52 @@ Describe 'System health check (1.6.0)' {
         foreach ($r in $rows) { (@('OK','Info','Warning','Attention','Unavailable') -contains $r.Status) | Should Be $true }
     }
 }
+
+Describe 'Duplicate finder (1.6.0)' {
+    . "$engine\Common.ps1"
+    . "$engine\Duplicates.ps1"
+    $root = Join-Path $TestDrive 'dups'
+    New-Item -ItemType Directory -Path (Join-Path $root 'sub') -Force | Out-Null
+    $a = New-Object byte[] 5000; (New-Object Random 1).NextBytes($a)
+    $b = New-Object byte[] 5000; (New-Object Random 2).NextBytes($b)   # same size, different content
+    $c = New-Object byte[] 5000; [Array]::Copy($a, $c, 5000); $c[4999] = [byte](($c[4999] + 1) % 256)  # same first bytes, differs at the end
+    [IO.File]::WriteAllBytes((Join-Path $root 'one.bin'), $a)
+    [IO.File]::WriteAllBytes((Join-Path $root 'sub\copy.bin'), $a)
+    [IO.File]::WriteAllBytes((Join-Path $root 'other.bin'), $b)
+    [IO.File]::WriteAllBytes((Join-Path $root 'nearly.bin'), $c)
+    [IO.File]::WriteAllBytes((Join-Path $root 'tiny.bin'), (New-Object byte[] 10))
+    [IO.File]::WriteAllBytes((Join-Path $root 'tiny2.bin'), (New-Object byte[] 10))
+    (Get-Item (Join-Path $root 'one.bin')).LastWriteTimeUtc = [datetime]'2020-01-01'
+    cmd /c mklink /H "$root\hard.bin" "$root\other.bin" | Out-Null
+    $res = Find-DuplicateFiles -Roots @($root) -MinBytes 1000
+    It 'finds identical files and nothing else' {
+        @($res.Groups).Count | Should Be 1
+        @($res.Groups[0].Files).Count | Should Be 2
+        (@($res.Groups[0].Files | ForEach-Object { Split-Path $_.Path -Leaf }) -join ',') | Should Be 'one.bin,copy.bin'
+    }
+    It 'ignores hard links, near-identical files and files under the size limit' {
+        (@($res.Groups[0].Files | ForEach-Object { $_.Path }) -join '|') | Should Not Match 'hard|nearly|other|tiny'
+    }
+    It 'reports the space that removal would free' { Get-DuplicateWaste $res.Groups | Should Be 5000 }
+    It 'refuses system folders and whole drives' {
+        Test-DuplicateRootAllowed $env:SystemRoot | Should Be $false
+        Test-DuplicateRootAllowed 'C:\' | Should Be $false
+        Test-DuplicateRootAllowed (Join-Path $env:ProgramFiles 'x') | Should Be $false
+        Test-DuplicateRootAllowed $root | Should Be $true
+    }
+    It 'keeps the oldest copy and recycles only verified extras' {
+        $log = New-Object Collections.Generic.List[string]
+        $r = Remove-DuplicateExtras -Groups $res.Groups -Recycle { param($p) $log.Add($p); Remove-Item -LiteralPath $p }
+        $r.Moved | Should Be 1; $r.FreedBytes | Should Be 5000
+        Test-Path (Join-Path $root 'one.bin') | Should Be $true
+        Test-Path (Join-Path $root 'sub\copy.bin') | Should Be $false
+    }
+    It 'refuses to remove a file that changed since the scan' {
+        [IO.File]::WriteAllBytes((Join-Path $root 'sub\copy.bin'), $a)
+        $res2 = Find-DuplicateFiles -Roots @($root) -MinBytes 1000
+        [IO.File]::WriteAllBytes((Join-Path $root 'sub\copy.bin'), $b)   # changed after the scan
+        $r = Remove-DuplicateExtras -Groups $res2.Groups -Recycle { param($p) throw 'must not be called' }
+        $r.Moved | Should Be 0; $r.Refused | Should Be 1
+        Test-Path (Join-Path $root 'sub\copy.bin') | Should Be $true
+    }
+}

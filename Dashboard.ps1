@@ -509,7 +509,8 @@ $cleanupTab=Tab-New 'Cleanup' 'Clean up' 'Free up space safely. Nothing is delet
 $junkRow=Panel-Flow; $cleanupBar.Controls.Add($junkRow)
 $junkRow.Controls.Add((Text-Label 'Everyday junk' 11 $true))
 [void](Primary (Btn $junkRow 'Find junk files' { Start-JunkPreview }))
-$junkRow.Controls.Add((Text-Label 'Temporary files older than 2 days, and the Recycle Bin. You see the sizes first.' 9))
+[void](Btn $junkRow 'Find duplicate files' { Start-DuplicateScan })
+$junkRow.Controls.Add((Text-Label 'Junk: temporary files older than 2 days and the Recycle Bin. Duplicates: identical large files in your personal folders. You always see the result first.' 9))
 $cleanRow=Panel-Flow; $cleanupBar.Controls.Add($cleanRow)
 $cleanRow.Controls.Add((Text-Label 'Project folders that can be rebuilt' 11 $true))
 [void](Btn $cleanRow 'Refresh list' { Refresh-Cleanup } $false)
@@ -1477,6 +1478,27 @@ function Start-HealthCheck {
         $head=if($bad){"$bad thing(s) need attention."}elseif($warn){"$warn thing(s) are worth a look."}else{'Everything that could be checked looks fine.'}
         $lines=@(foreach($r in $main){ "[{0}]  {1}: {2}`r`n        {3}" -f $r.Status,$r.Area,$r.Item,$r.Detail })
         [void](Show-TextDialog 'System health' (($head,'')+$lines -join "`r`n") 'Close' '')
+    } '' $true
+}
+# ---- Duplicate files ----------------------------------------------------------
+function Start-DuplicateScan {
+    $cmd='& '+(Quote-PS (Join-Path $engine 'Find-Duplicates.ps1'))
+    Start-Task 'Looking for duplicate files (read-only)' ($cmd+' -Action Scan -ResultFolder __TASK_FOLDER__') {
+        param($folder)
+        $file=Join-Path $folder 'Duplicates.json'
+        $d=ConvertFrom-Json -InputObject (Get-Content -LiteralPath $file -Raw)
+        $groups=@($d.Groups)
+        if(-not $groups.Count){ Alert "No duplicate files found.`r`n`r`nChecked $([long]$d.FilesSeen) files of 1 MB or more in your Downloads, Documents, Pictures, Videos, Music and Desktop folders."; return }
+        $top=@($groups | Sort-Object { [long]$_.Size * (@($_.Files).Count-1) } -Descending | Select-Object -First 15)
+        $lines=@(foreach($g in $top){ $fs=@($g.Files); "{0} each, {1} copies:`r`n{2}" -f (Format-Size ([long]$g.Size)),$fs.Count,((@($fs | ForEach-Object { '    '+$_.Path })) -join "`r`n") })
+        $text=(@("$($groups.Count) group(s) of identical files. You could free about $(Format-Size ([long]$d.WasteBytes)).",'','Largest groups:','')+$lines+@('','What happens when you click Move extra copies:','  - In every group the OLDEST copy stays. The others go to the Recycle Bin, so you can still restore them.','  - Each file is compared again right before it is moved. Anything that changed since the scan is left alone.','  - Hard links and files in use are never touched.')) -join "`r`n"
+        $answer=Show-TextDialog 'Duplicate files' $text 'Move extra copies to Recycle Bin' ''
+        if(-not $answer.OK){ Set-Status 'Nothing was changed.'; return }
+        Start-Task 'Moving extra copies to the Recycle Bin' ($cmd+' -Action Remove -GroupsFile '+(Quote-PS $file)+' -ResultFolder __TASK_FOLDER__') {
+            param($f2)
+            $r=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $f2 'DuplicatesResult.json') -Raw)
+            Alert "Done. $([long]$r.Moved) file(s) moved to the Recycle Bin (about $(Format-Size ([long]$r.FreedBytes))).`r`n`r`nLeft alone because they changed or were unsafe: $([long]$r.Refused).`r`nSpace is freed when you empty the Recycle Bin."
+        } 'Cancelling is safe. Files already moved can be restored from the Recycle Bin.' $true
     } '' $true
 }
 function Cleanup-Action([bool]$apply){

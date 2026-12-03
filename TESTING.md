@@ -16,6 +16,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Syste
 
   It then closes itself. Add `-Screenshots <folder>` to save a PNG of every page in the light and dark themes, and review them after UI changes. RichTextBox content (Help text) does not appear in these screenshots; the smoke output checks it instead.
 
+v1.6.0 result: **117/117 tests passed; smoke test passed** (3 December 2026). Real-machine read-only checks: dev storage report, dev cache preview (uv, npm, pnpm), system health check, duplicate scan of the personal folders. Not run on the real machine: the real cache clean-up commands and moving real duplicates to the Recycle Bin (covered by tests with fake tools and a stubbed recycler).
+
 v1.5.0 result: **95/95 tests passed; smoke test passed in both themes** (3 December 2026). Real-machine checks for 1.5.0: junk preview against the real Temp folder (read-only); junk clean in a sandbox with a redirected Temp folder; folder browsing against the real 60,400-folder storage check. The interactive confirmation windows and a real clean-up of the real Temp folder and Recycle Bin were not exercised by automation.
 
 v1.4.0 result: **75/75 tests passed; smoke test passed in both themes** (2 December 2026).

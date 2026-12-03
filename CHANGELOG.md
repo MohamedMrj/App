@@ -1,10 +1,11 @@
 # Changelog
 
-## 1.6.0 - 3 December 2026 (unreleased)
+## 1.6.0 - 3 December 2026 (portable, dev caches, duplicates, health check)
 
 - **Measure dev storage** (Dev tools): read-only sizes of all development caches, SDKs, environments, VS Code extensions and model folders, including default locations outside C:Development. Links are not followed, missing folders are reported as not present, very large or unreadable folders are marked partial. New `EngineDevStorage.ps1`, `EngineDev-Storage.ps1`; 5 new tests (100 total).
 - **Clean dev caches** (Dev tools): preview then clean uv, npm, pnpm, pip and NuGet caches through each tool's own official command (allowlist, confirmation, before/after sizes). 6 new tests.
 - **System health check** (System page, read-only, no administrator rights): disk health, Defender and firewall, virus-definition age, last Windows update, pending restart, time since restart and startup programs. Anything it cannot read is reported as Unavailable, never as OK. 2 new tests.
+- **Find duplicate files** (Clean up page): finds identical files of 1 MB or more in Downloads, Documents, Pictures, Videos, Music and Desktop (size, then first 64 KB, then full SHA-256; hard links and links ignored; system and program folders refused). After you review the biggest groups it moves extra copies to the **Recycle Bin**, always keeping the oldest copy, re-verifying every file first. 6 new tests (117 total).
 - **Portable by default:** new `DevRoot` setting (default `<system drive>\Development`) drives project roots, environment-variable paths, audit cache locations, cleanup roots and the dev reports. The built-in Seagate label is gone: an unregistered external drive is never assumed to be yours. 3 new tests (109 total).
 
 ## 1.5.0 - 3 December 2026 (simpler and more powerful)

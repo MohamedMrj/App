@@ -146,6 +146,7 @@ Label the final setup snapshot `Clean PC - Development Setup Complete`. Keep the
 The current version tracks install/uninstall only, not upgrades or manually executed installers. It does not silently accept agreements. If a package requires interactive input and fails in the dashboard, use the normal terminal or official installer and audit before/after.
 
 ### Cleanup
+**Find duplicate files** looks for identical files of 1 MB or more in your Downloads, Documents, Pictures, Videos, Music and Desktop folders. Scanning changes nothing. The result lists the biggest groups and the space you could free. If you confirm, the extra copies go to the **Recycle Bin** (you can restore them) and the oldest copy of every group is kept. Each file is compared again just before it is moved; anything that changed is left alone. System folders are never scanned.
 
 (Sidebar: **Clean up**.) The page has two parts.
 
