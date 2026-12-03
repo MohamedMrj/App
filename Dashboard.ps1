@@ -579,6 +579,7 @@ Add-BelowToolbar $projectsTab $projSummary
 $devToolsTab=Tab-New 'Dev tools' 'Developer tools' 'Installed tools, Python versions, global packages and extensions' 0xEC7A 'Dev tools'; $devToolsBar=Panel-Flow 'TopDown'; $devToolsBar.WrapContents=$false
 $devToolsRow=Panel-Flow; $devToolsBar.Controls.Add($devToolsRow)
 [void](Primary (Btn $devToolsRow 'Refresh tools' { Refresh-DevTools } $false))
+[void](Btn $devToolsRow 'Clean dev caches' { Start-DevCachePreview })
 [void](Btn $devToolsRow 'Measure dev storage' { Start-Task 'Dev storage' ('& '+(Quote-PS (Join-Path $engine 'Dev-Storage.ps1'))) })
 [void](Btn $devToolsRow 'uv Python versions' { Start-Task 'uv Python versions' '& uv python list --only-installed; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' })
 [void](Btn $devToolsRow 'uv tools' { Start-Task 'uv tools' '& uv tool list; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' })
@@ -1442,6 +1443,27 @@ function Start-JunkPreview {
             $r=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $f2 'JunkResult.json') -Raw)
             Alert "Done. You freed about $(Format-Size ([long]$r.TempBytes+[long]$r.BinBytes)).`r`n`r`nTemporary files removed: $([long]$r.TempDeleted) ($([long]$r.TempSkipped) skipped because they were in use).`r`nRecycle Bin items removed: $([long]$r.BinItems)."
         } 'Cancelling is safe. Files already removed stay removed; nothing else is touched.' $true
+    } '' $true
+}
+# ---- Developer caches (official clean commands of each tool) -----------------
+function Start-DevCachePreview {
+    $cmd='& '+(Quote-PS (Join-Path $engine 'Dev-Caches.ps1'))
+    Start-Task 'Checking developer caches (read-only)' ($cmd+' -Action Preview -ResultFolder __TASK_FOLDER__') {
+        param($folder)
+        $plan=@(ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $folder 'DevCaches.json') -Raw))
+        $ready=@($plan | Where-Object { $_.Status -eq 'Ready' -and [long]$_.Bytes -ge 1MB })
+        if(-not $ready.Count){ Alert 'No developer cache is large enough to be worth cleaning (or the tools are not installed).'; return }
+        $lines=@(foreach($p in $ready){ "{0}:  {1}`r`n    runs:  {2}`r`n    {3}" -f $p.Name,(Format-Size ([long]$p.Bytes)),$p.Command,$p.Note })
+        $text=(@('These caches can be cleaned with each tool''s own official command:','')+$lines+@('','Nothing is deleted by this app itself. Your projects and source code are never touched.','Caches are rebuilt by the tools when needed; the cost is a re-download.')) -join "`r`n"
+        $answer=Show-TextDialog 'Clean developer caches?' $text 'Clean caches' ''
+        if(-not $answer.OK){ Set-Status 'Nothing was changed.'; return }
+        $ids=(@($ready | ForEach-Object { $_.Id }) -join ',')
+        Start-Task 'Cleaning developer caches' ($cmd+' -Action Clean -Ids '+$ids+' -ResultFolder __TASK_FOLDER__') {
+            param($f2)
+            $r=@(ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $f2 'DevCachesResult.json') -Raw))
+            $freed=[long]0; foreach($x in $r){ $freed+=[long]$x.FreedBytes }
+            Alert "Done. You freed about $(Format-Size $freed)."
+        } 'Cancelling is safe. Each tool finishes or stops on its own.' $true
     } '' $true
 }
 function Cleanup-Action([bool]$apply){

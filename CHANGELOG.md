@@ -3,6 +3,8 @@
 ## 1.6.0 - 3 December 2026 (unreleased)
 
 - **Measure dev storage** (Dev tools): read-only sizes of all development caches, SDKs, environments, VS Code extensions and model folders, including default locations outside C:Development. Links are not followed, missing folders are reported as not present, very large or unreadable folders are marked partial. New `EngineDevStorage.ps1`, `EngineDev-Storage.ps1`; 5 new tests (100 total).
+- **Clean dev caches** (Dev tools): preview then clean uv, npm, pnpm, pip and NuGet caches through each tool's own official command (allowlist, confirmation, before/after sizes). 6 new tests.
+- **Portable by default:** new `DevRoot` setting (default `<system drive>\Development`) drives project roots, environment-variable paths, audit cache locations, cleanup roots and the dev reports. The built-in Seagate label is gone: an unregistered external drive is never assumed to be yours. 3 new tests (109 total).
 
 ## 1.5.0 - 3 December 2026 (simpler and more powerful)
 

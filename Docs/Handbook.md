@@ -158,6 +158,8 @@ The engine recognizes selected `node_modules`, `.venv` and Unity `Library` direc
 ### Development
 
 **Dev tools → Measure dev storage** (read-only) measures the size of every known development location: active projects, uv/pip/npm/pnpm/NuGet/Gradle caches, uv Python versions, uv tools, global npm packages, VS Code extensions and Hugging Face models, plus the default Windows locations those tools use when not redirected. Links are never followed. Missing folders say *Not present* (not zero). Use it to spot data that ended up outside C:Development. It never deletes anything.
+**Dev tools, Clean dev caches** previews, then cleans, the package caches of uv, npm, pnpm, pip and NuGet using each tool's own official command (`uv cache clean`, `npm cache clean --force`, `pnpm store prune`, `pip cache purge`, `dotnet nuget locals all --clear`). Only tools that are installed and caches of at least 1 MB are offered. The preview shows each cache, its size and the exact command. After you confirm, the tool does the work; the app never deletes cache files itself and never touches projects. Caches are rebuilt on demand, at the cost of a re-download.
+
 
 **Verify paths** checks the eight configured variables. **Set offline-safe C: paths** backs up prior user values and restores known C: paths, without moving existing files. **Open configuration**, **Open caches**, **Open active SSD projects** open their local locations. **Open projects** points at the old external D: project root and is optional. **WSL status** runs inspection commands; it does not install a distro.
 

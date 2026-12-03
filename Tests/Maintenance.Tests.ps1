@@ -205,3 +205,40 @@ Describe 'Portability (1.6.0)' {
     }
     $env:LOCALAPPDATA = $realLocal
 }
+
+Describe 'Dev cache clean-up (1.6.0)' {
+    $realLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"
+    . "$engine\DevStorage.ps1"
+    . "$engine\DevCaches.ps1"
+    $cache = Join-Path $TestDrive 'fakecache'
+    New-Item -ItemType Directory -Path $cache | Out-Null
+    [IO.File]::WriteAllBytes((Join-Path $cache 'a.bin'), (New-Object byte[] 4096))
+    $fake = [pscustomobject]@{ Id = 'fake'; Name = 'Fake'; Exe = 'cmd.exe'; DirArgs = @('/c', 'echo', $cache); CleanArgs = @('/c', 'del', '/q', "`"$cache\*`""); Note = 'n' }
+    $broken = [pscustomobject]@{ Id = 'broken'; Name = 'Broken'; Exe = 'cmd.exe'; DirArgs = @('/c', 'echo', $cache); CleanArgs = @('/c', 'exit', '3'); Note = 'n' }
+    It 'allowlist contains only fixed official commands' {
+        (@(Get-DevCacheTools | ForEach-Object { $_.Id }) -join ',') | Should Be 'uv,npm,pnpm,pip,nuget'
+    }
+    It 'previews size and command without deleting' {
+        $p = @(Get-DevCachePlan -Tools @($fake))[0]
+        $p.Bytes | Should Be 4096; $p.CacheDir | Should Be $cache; $p.Status | Should Be 'Ready'
+        Test-Path (Join-Path $cache 'a.bin') | Should Be $true
+    }
+    It 'reports a missing tool as not installed' {
+        $none = [pscustomobject]@{ Id = 'x'; Name = 'X'; Exe = 'definitely-not-a-tool.exe'; DirArgs = @(); CleanArgs = @(); Note = '' }
+        @(Get-DevCachePlan -Tools @($none))[0].Status | Should Be 'Not installed'
+    }
+    It 'refuses ids that are not on the allowlist' {
+        $r = @(Invoke-DevCacheClean -Ids @('rm-rf') -Tools @($fake))[0]
+        $r.Outcome | Should Be 'Refused'
+    }
+    It 'reports a failing tool as Failed, never success' {
+        (@(Invoke-DevCacheClean -Ids @('broken') -Tools @($broken))[0]).Outcome | Should Be 'Failed'
+    }
+    It 'runs the tool command and reports the freed space' {
+        $r = @(Invoke-DevCacheClean -Ids @('fake') -Tools @($fake))[0]
+        $r.Outcome | Should Be 'Succeeded'; $r.FreedBytes | Should Be 4096
+    }
+    $env:LOCALAPPDATA = $realLocal
+}
