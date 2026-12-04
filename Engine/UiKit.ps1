@@ -135,6 +135,118 @@ namespace PCC {
             } finally { UiField.ReleaseDC(Handle, dc); }
         }
     }
+    // Themed vertical scrollbar drawn over the native one. The native bar keeps
+    // doing the real scrolling; this reads its state, paints a slim thumb in the
+    // app colours and translates drags / track clicks back into scroll positions.
+    public class UiScrollBar : Control {
+        [StructLayout(LayoutKind.Sequential)] struct SCROLLINFO { public int cbSize, fMask, nMin, nMax, nPage, nPos, nTrackPos; }
+        [DllImport("user32.dll")] static extern bool GetScrollInfo(IntPtr h, int bar, ref SCROLLINFO si);
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+        Control target; Timer tick;
+        int lo, hi, large, val;           // WinForms convention: max value = hi - large + 1
+        bool dragging, hover; int dragOff;
+        public UiScrollBar(Control t) {
+            target = t;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable, true);
+            SetStyle(ControlStyles.Selectable, false); TabStop = false; Visible = false;
+            tick = new Timer(); tick.Interval = 60; tick.Tick += delegate { Sync(); }; tick.Start();
+            t.Disposed += delegate { tick.Stop(); tick.Dispose(); Dispose(); };
+        }
+        int MaxVal { get { return Math.Max(lo, hi - large + 1); } }
+        bool Read(out Rectangle bar) {
+            bar = Rectangle.Empty;
+            Control p = target.Parent; if (p == null) return false;
+            DataGridView dgv = target as DataGridView;
+            if (dgv != null) {
+                foreach (Control c in dgv.Controls) {
+                    VScrollBar vs = c as VScrollBar;
+                    if (vs != null && vs.Visible) {
+                        lo = vs.Minimum; hi = vs.Maximum; large = Math.Max(1, vs.LargeChange); val = vs.Value;
+                        Point o = p.PointToClient(dgv.PointToScreen(vs.Location));
+                        bar = new Rectangle(o.X, o.Y, vs.Width, vs.Height); return true;
+                    }
+                }
+                return false;
+            }
+            int sbw = SystemInformation.VerticalScrollBarWidth;
+            Point org = p.PointToClient(target.PointToScreen(Point.Empty));
+            ScrollableControl sc = target as ScrollableControl;
+            if (sc != null) {
+                if (!sc.VerticalScroll.Visible) return false;
+                lo = sc.VerticalScroll.Minimum; hi = sc.VerticalScroll.Maximum; large = Math.Max(1, sc.VerticalScroll.LargeChange); val = sc.VerticalScroll.Value;
+            } else {
+                SCROLLINFO si = new SCROLLINFO(); si.cbSize = Marshal.SizeOf(typeof(SCROLLINFO)); si.fMask = 0x17;
+                if (!target.IsHandleCreated || !GetScrollInfo(target.Handle, 1, ref si)) return false;
+                if (si.nMax - si.nMin + 1 <= si.nPage) return false;
+                lo = si.nMin; hi = si.nMax; large = Math.Max(1, si.nPage); val = si.nPos;
+            }
+            bar = new Rectangle(org.X + target.ClientSize.Width, org.Y, sbw, target.ClientSize.Height);
+            return bar.Width > 2 && bar.Height > 10;
+        }
+        void Sync() {
+            if (target.IsDisposed || !target.Visible || target.Parent == null || !target.IsHandleCreated) { if (Visible) Visible = false; return; }
+            if (Parent != target.Parent) { Parent = target.Parent; }
+            if (dragging) { return; }
+            Rectangle r;
+            if (!Read(out r)) { if (Visible) Visible = false; return; }
+            bool changed = Bounds != r;
+            if (changed) Bounds = r;
+            if (!Visible) { Visible = true; changed = true; }
+            if (Parent.Controls.GetChildIndex(this) != 0) BringToFront();
+            Invalidate();
+        }
+        void Thumb(out int top, out int h) {
+            int pad = 3; int track = Height - 2 * pad;
+            int span = hi - lo + 1;
+            h = Math.Max(26, (int)((long)track * large / Math.Max(1, span))); if (h > track) h = track;
+            int mv = MaxVal - lo;
+            top = pad + (mv <= 0 ? 0 : (int)((long)(track - h) * (val - lo) / mv));
+        }
+        void Scroll(int pos) {
+            pos = Math.Max(lo, Math.Min(MaxVal, pos));
+            DataGridView dgv = target as DataGridView;
+            if (dgv != null) { if (dgv.RowCount > 0) { try { dgv.FirstDisplayedScrollingRowIndex = Math.Max(0, Math.Min(dgv.RowCount - 1, pos)); } catch { } } }
+            else if (target is ScrollableControl) { ScrollableControl sc = (ScrollableControl)target; sc.AutoScrollPosition = new Point(sc.HorizontalScroll.Value, pos); }
+            else { SendMessage(target.Handle, 0x115, (IntPtr)((pos << 16) | 5), IntPtr.Zero); SendMessage(target.Handle, 0x115, (IntPtr)8, IntPtr.Zero); }
+            val = pos; Invalidate();
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            Color bg = target.BackColor; if (bg.A < 255 && target.Parent != null) bg = target.Parent.BackColor;
+            g.Clear(bg);
+            int top, h; Thumb(out top, out h);
+            int w = (hover || dragging) ? 8 : 6;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color c = (hover || dragging) ? UiField.Focus : Color.FromArgb(150, UiField.Muted);
+            using (GraphicsPath p = UiField.Round(new RectangleF((Width - w) / 2f, top, w, h), w / 2f))
+            using (SolidBrush b = new SolidBrush(c)) g.FillPath(b, p);
+        }
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; Invalidate(); }
+        protected override void OnMouseDown(MouseEventArgs e) {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            int top, h; Thumb(out top, out h);
+            if (e.Y >= top && e.Y <= top + h) { dragging = true; dragOff = e.Y - top; Capture = true; }
+            else Scroll(val + (e.Y < top ? -large : large));
+        }
+        protected override void OnMouseMove(MouseEventArgs e) {
+            base.OnMouseMove(e);
+            if (!dragging) return;
+            int top, h; Thumb(out top, out h);
+            int track = Height - 6 - h; int mv = MaxVal - lo;
+            if (track <= 0 || mv <= 0) return;
+            int nt = e.Y - dragOff - 3;
+            Scroll(lo + (int)((long)Math.Max(0, Math.Min(track, nt)) * mv / track));
+        }
+        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); dragging = false; Capture = false; Sync(); }
+        protected override void OnMouseWheel(MouseEventArgs e) {
+            base.OnMouseWheel(e);
+            DataGridView dgv = target as DataGridView;
+            int step = dgv != null ? 3 : Math.Max(40, large / 6);
+            Scroll(val - Math.Sign(e.Delta) * step);
+        }
+    }
 }
 '@
 }
@@ -662,4 +774,28 @@ function Apply-Theme($Control) {
     }
     # Labels inside cards sit on the card surface.
     $script:LastInk = $T.Ink
+    Install-UiScroll $Control
+}
+
+# Give every vertically scrolling surface (grids, AutoScroll panels, multiline
+# text boxes) a themed scrollbar. Idempotent; bars are overlays, so layout is
+# untouched. Flow/table parents are skipped because an extra child would join
+# their layout.
+$script:ScrollBars = New-Object 'System.Collections.Generic.HashSet[int]'
+function Install-UiScroll($Root) {
+    $stack = New-Object 'System.Collections.Generic.Stack[object]'; $stack.Push($Root)
+    while ($stack.Count) {
+        $c = $stack.Pop()
+        foreach ($child in $c.Controls) { if ($child -isnot [PCC.UiScrollBar]) { $stack.Push($child) } }
+        if ($c -is [Windows.Forms.Form] -or $c -is [Windows.Forms.TabPage] -or $c -is [Windows.Forms.SplitContainer] -or $c -is [Windows.Forms.TabControl]) { continue }
+        $wants = ($c -is [Windows.Forms.DataGridView]) -or
+            (($c -is [Windows.Forms.ScrollableControl]) -and $c.AutoScroll -and $c -isnot [Windows.Forms.RichTextBox]) -or
+            (($c -is [Windows.Forms.TextBoxBase]) -and $c.Multiline -and ([string]$c.ScrollBars -in @('Vertical','Both')))
+        if (-not $wants) { continue }
+        $p = $c.Parent
+        if ($null -eq $p -or $p -is [Windows.Forms.FlowLayoutPanel] -or $p -is [Windows.Forms.TableLayoutPanel]) { continue }
+        if (-not $script:ScrollBars.Add([Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($c))) { continue }
+        $bar = New-Object PCC.UiScrollBar $c
+        $p.Controls.Add($bar); $bar.BringToFront()
+    }
 }

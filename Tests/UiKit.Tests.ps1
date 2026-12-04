@@ -124,3 +124,29 @@ Describe 'Rounded buttons, badges and grid chrome' {
         $f.Dispose()
     }
 }
+
+Describe 'Themed scrollbars' {
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"; . "$engine\UiKit.ps1"
+    It 'adds one overlay bar per scrolling surface, once, and skips flow-layout parents' {
+        $host1 = New-Object Windows.Forms.Panel; $host1.Size = New-Object Drawing.Size(300, 300)
+        $grid = New-Object Windows.Forms.DataGridView; $grid.Dock = 'Fill'
+        $host1.Controls.Add($grid)
+        $flowParent = New-Object Windows.Forms.FlowLayoutPanel
+        $inner = New-Object Windows.Forms.Panel; $inner.AutoScroll = $true; $flowParent.Controls.Add($inner)
+        $plain = New-Object Windows.Forms.Panel
+        $host1.Controls.Add($flowParent); $host1.Controls.Add($plain)
+        Install-UiScroll $host1; Install-UiScroll $host1
+        @($host1.Controls | Where-Object { $_ -is [PCC.UiScrollBar] }).Count | Should Be 1
+        @($flowParent.Controls | Where-Object { $_ -is [PCC.UiScrollBar] }).Count | Should Be 0
+        $host1.Dispose()
+    }
+    It 'stays hidden while the target does not need to scroll' {
+        $host1 = New-Object Windows.Forms.Panel; $host1.Size = New-Object Drawing.Size(300, 300)
+        $p = New-Object Windows.Forms.Panel; $p.AutoScroll = $true; $p.Size = New-Object Drawing.Size(200, 200)
+        $host1.Controls.Add($p); Install-UiScroll $host1
+        $bar = @($host1.Controls | Where-Object { $_ -is [PCC.UiScrollBar] })[0]
+        $bar.Visible | Should Be $false
+        $host1.Dispose()
+    }
+}
