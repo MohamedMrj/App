@@ -1169,8 +1169,8 @@ $maintButtons=Panel-Flow; $maintButtons.Dock='Top'; $maintButtons.Padding=New-Ob
 [void](Add-ActionCard $maintButtons 'Copy AI instructions' { Copy-AiInstructions })
 [void](Add-ActionCard $maintButtons 'Copy environment brief for AI' { Copy-AiEnvironmentBrief } $false)
 $maintCard.Tag.Body.Controls.Add($maintButtons)
-$schedCard=New-SettingsCard 'Automatic storage check' 'A read-only storage check on a schedule (quick: C: only, or full: all connected drives), using Windows Task Scheduler. No background service.' 240
-$script:scheduleInfo=New-Object Windows.Forms.Label; $script:scheduleInfo.Dock='Top'; $script:scheduleInfo.Height=78; $script:scheduleInfo.Font=New-Object Drawing.Font('Segoe UI',10)
+$schedCard=New-SettingsCard 'Automatic storage check' 'A read-only storage check on a schedule (quick: C: only, or full: all connected drives), using Windows Task Scheduler. No background service.' 215
+$script:scheduleInfo=New-Object Windows.Forms.Label; $script:scheduleInfo.Dock='Top'; $script:scheduleInfo.Height=52; $script:scheduleInfo.Font=New-Object Drawing.Font('Segoe UI',10)
 $schedButtons=Panel-Flow; $schedButtons.Dock='Top'; $schedButtons.Padding=New-Object Windows.Forms.Padding(0)
 [void](Primary (Add-ActionCard $schedButtons 'Set up...' { Enable-AutoCheck } $false))
 $script:scheduleOff=Add-ActionCard $schedButtons 'Turn off' { Disable-AutoCheck } $false
@@ -2830,6 +2830,7 @@ if($env:PCC_SMOKE_RESULT){
                         $tabs.SelectedTab=$t; [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 150; [Windows.Forms.Application]::DoEvents()
                         $bmp=New-Object Drawing.Bitmap $form.Width,$form.Height; $form.DrawToBitmap($bmp,(New-Object Drawing.Rectangle(0,0,$form.Width,$form.Height)))
                         $safe=($t.Text -replace '[^A-Za-z]',''); $bmp.Save((Join-Path $env:PCC_SMOKE_SHOTS "$theme-$safe.png"),[Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+                        if($t -eq $settingsTab){ $settingsFlow.AutoScrollPosition=New-Object Drawing.Point(0,5000); [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 150; $bmp=New-Object Drawing.Bitmap $form.Width,$form.Height; $form.DrawToBitmap($bmp,(New-Object Drawing.Rectangle(0,0,$form.Width,$form.Height))); $bmp.Save((Join-Path $env:PCC_SMOKE_SHOTS "$theme-SettingsBottom.png"),[Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose(); $settingsFlow.AutoScrollPosition=New-Object Drawing.Point(0,0) }
                     }catch{ $lines.Add("SHOT FAIL $($t.Text) $($_.Exception.Message)") }
                 }
             }
