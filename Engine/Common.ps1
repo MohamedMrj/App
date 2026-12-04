@@ -346,3 +346,23 @@ function ConvertFrom-JsonArray([string]$Text) {
     $d = ConvertFrom-Json -InputObject $Text
     foreach ($r in $d) { $r }
 }
+# --- Check cache: the last result of a read-only check, so it survives a restart and can feed Home and Apps ---
+function Get-CheckCachePath([string]$Name) { Join-Path (Get-ManagementRoot) ('Logs\Checks\' + $Name + '.json') }
+function Write-CheckCache([string]$Name, $Rows, [hashtable]$Meta = @{}) {
+    $p = Get-CheckCachePath $Name
+    New-Item -ItemType Directory -Path (Split-Path -Parent $p) -Force | Out-Null
+    $o = [ordered]@{ Time = (Get-Date).ToString('o'); Rows = @($Rows) }
+    foreach ($k in $Meta.Keys) { $o[$k] = $Meta[$k] }
+    Save-Json ([pscustomobject]$o) $p
+}
+# Returns $null when there is no usable cache. Rows is always an array; Time is a datetime.
+function Read-CheckCache([string]$Name) {
+    $p = Get-CheckCachePath $Name
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return $null }
+    try {
+        $o = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $p -Raw)
+        $t = [datetime]::Parse([string]$o.Time, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
+        $ext = $false; if ($o.PSObject.Properties['ExternalIncluded']) { $ext = [bool]$o.ExternalIncluded }
+        [pscustomobject]@{ Time = $t; Rows = @($o.Rows); ExternalIncluded = $ext }
+    } catch { $null }
+}

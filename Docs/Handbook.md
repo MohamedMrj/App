@@ -199,6 +199,8 @@ Not offered: VS Code extensions (use VS Code), caches (use Clean dev caches), Py
 A *Cache* entry is a downloaded copy kept by a package manager. It is not necessarily used by any project. To free that space use **Dev tools, Clean dev caches**. To remove a project's packages, use **Clean up** (rebuildable folders) or delete the project's `.venv` or `node_modules` yourself: the lockfile rebuilds them.
 ### Development
 
+**Apps, Used by and Uninstall warning:** the Apps list has a Used by column, and selecting a program shows which projects use it. Uninstall lists the affected projects in its confirmation. The results are remembered between sessions and shown on Home. **Settings or Dev tools, Copy environment brief for AI** copies the real paths and what each project uses, plus your rules, for an AI assistant.
+
 **Projects, What projects depend on** (read-only) shows, for each project, what it needs and what provides it: the Python its .venv was built from (uv-managed, global, or Broken if that Python is gone), Node.js and its package manager, uv, .NET, Java, Rust, Go, Docker, Unity editor, Git. **Who uses what** (Dev tools) reverses it: every dependency with the projects that use it. Use it before uninstalling or upgrading a program. It reads project files only and never runs a tool.
 
 **Dev tools, Check environment** (read-only) looks for tools that are installed but cannot be found (for example Python installed by uv, which is deliberately not on PATH), second copies of Python, the Windows Store python shortcut, duplicate or dead PATH entries and folder variables that no longer match the plan. Each row says what to do. It never changes anything.

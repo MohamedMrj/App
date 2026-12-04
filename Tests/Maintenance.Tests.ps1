@@ -848,3 +848,90 @@ Describe 'Project dependency map, external roots' {
     }
     $env:LOCALAPPDATA = $realLocal
 }
+
+Describe 'Check cache, app users and AI brief' {
+    $realLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"
+    . "$engine\Dependencies.ps1"
+    . "$engine\EnvCheck.ps1"
+    . "$engine\Help.ps1"
+    It 'returns nothing when no check was ever saved' { (Read-CheckCache 'Nope') -eq $null | Should Be $true }
+    It 'saves and reads back rows, time and the external flag (one row stays an array)' {
+        Write-CheckCache 'T1' @([pscustomobject]@{ Project = 'p'; Needs = 'n' }) @{ ExternalIncluded = $true }
+        $c = Read-CheckCache 'T1'
+        @($c.Rows).Count | Should Be 1
+        $c.Rows[0].Project | Should Be 'p'
+        $c.ExternalIncluded | Should Be $true
+        (((Get-Date) - $c.Time).TotalMinutes -lt 2) | Should Be $true
+    }
+    It 'treats a damaged cache as no cache' {
+        Set-Content -LiteralPath (Get-CheckCachePath 'T1') -Value '{ not json'
+        (Read-CheckCache 'T1') -eq $null | Should Be $true
+    }
+    $rows = @(
+        (New-DepRow 'tcl' 'Python 3.12.10 (global install)' 'd' 'Global Python: C:\Py\Python312\python.exe (x)' 'Note'),
+        (New-DepRow 'poe' 'Python 3.12.16 (uv-managed)' 'd' 'uv-managed: C:\Dev\SDKs\Python\x\python.exe' 'OK'),
+        (New-DepRow 'web' 'Node.js' 'd' 'C:\Program Files\nodejs\node.exe' 'OK'),
+        (New-DepRow 'web' 'npm' 'd' 'C:\Program Files\nodejs\npm.cmd' 'OK'),
+        (New-DepRow 'web' 'Git' 'd' 'C:\Program Files\Git\cmd\git.exe' 'OK'))
+    It 'finds the projects that use a program by install folder' {
+        @(Get-AppUserNames (Get-AppUsers $rows 'Python 3.12.10 (64-bit)' 'C:\Py\Python312')) -join ',' | Should Be 'tcl'
+        @(Get-AppUserNames (Get-AppUsers $rows 'Node.js' 'C:\Program Files\nodejs\')) -join ',' | Should Be 'web'
+    }
+    It 'matches by name only on a whole word (GitHub CLI is not Git)' {
+        @(Get-AppUsers $rows 'Git' '').Count | Should Be 1
+        @(Get-AppUsers $rows 'GitHub CLI' '').Count | Should Be 0
+    }
+    It 'copes with a program nobody uses (empty result)' {
+        @(Get-AppUserNames (Get-AppUsers $rows '7-Zip' 'C:\Program Files\7-Zip')).Count | Should Be 0
+        @(Get-AppUserNames $null).Count | Should Be 0
+    }
+    It 'does not blame the uv Python on the global Python app' {
+        @(Get-AppUserNames (Get-AppUsers $rows 'Python 3.12.10 (64-bit)' 'C:\Py\Python312')) -contains 'poe' | Should Be $false
+    }
+    It 'maps a winget id to installed programs' {
+        $apps = @([pscustomobject]@{ Name = 'Python 3.12.10 (64-bit)'; Location = 'x' }, [pscustomobject]@{ Name = 'Node.js'; Location = 'y' }, [pscustomobject]@{ Name = 'GitHub CLI'; Location = 'z' }, [pscustomobject]@{ Name = 'Git'; Location = 'g' })
+        @(Find-AppsForPackageId $apps 'Python.Python.3.12').Count | Should Be 1
+        @(Find-AppsForPackageId $apps 'OpenJS.NodeJS.LTS')[0].Name | Should Be 'Node.js'
+        @(Find-AppsForPackageId $apps 'Git.Git').Count | Should Be 1
+    }
+    $dev = Join-Path $TestDrive 'DevB'
+    $facts = Get-AiEnvironmentFacts -DevRoot $dev -ProjectRoots @("$dev\ActiveProjects") -ExpectedVars @{ UV_CACHE_DIR = "$dev\Caches\uv" } -ActualVars @{ UV_CACHE_DIR = "$dev\Caches\uv" } `
+        -PythonInstalls @("$dev\SDKs\Python\cp312\python.exe", 'C:\Py\Python312\python.exe') -DepRows $rows -Now ([datetime]'2026-12-04 10:00') `
+        -ResolveCommand { param($n) if ($n -eq 'uv.exe') { @('C:\u\uv.exe') } else { @() } }
+    It 'says plainly that Python is off PATH on purpose and where it really is' {
+        $facts | Should Match 'NOT on PATH on purpose'
+        $facts | Should Match ([regex]::Escape('cp312\python.exe'))
+        $facts | Should Match ([regex]::Escape('uv: C:\u\uv.exe'))
+    }
+    It 'warns agents off the global Python and lists what each project uses' {
+        $facts | Should Match ([regex]::Escape('global Python also exists: C:\Py\Python312'))
+        $facts | Should Match 'tcl: Python 3.12.10 \(global install\)'
+        $facts | Should Match 'web: Node.js, npm, Git'
+        $facts | Should Match '2026-12-04 10:00'
+    }
+    It 'does not claim Python is off PATH when a real one is on PATH' {
+        $f2 = Get-AiEnvironmentFacts -DevRoot $dev -ProjectRoots @('x') -ExpectedVars @{} -ActualVars @{} -PythonInstalls @() -ResolveCommand { param($n) if ($n -eq 'python.exe') { @('C:\Py\python.exe') } else { @() } }
+        $f2 | Should Match ([regex]::Escape('resolves to: C:\Py\python.exe'))
+        $f2 | Should Not Match 'NOT on PATH on purpose'
+    }
+    $env:LOCALAPPDATA = $realLocal
+}
+
+Describe 'App users: python.org installs have no install folder' {
+    $realLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"
+    . "$engine\Dependencies.ps1"
+    $rows = @((New-DepRow 'tcl' 'Python 3.12.10 (global install)' 'd' 'Global Python: C:\Py\python.exe (x)' 'Note'))
+    It 'matches by version when the program has no location' {
+        @(Get-AppUsers $rows 'Python 3.12.10 (64-bit)' '').Count | Should Be 1
+        @(Get-AppUsers $rows 'Python 3.12.10 Core Interpreter (64-bit)' '').Count | Should Be 1
+    }
+    It 'does not match another Python version' {
+        @(Get-AppUsers $rows 'Python 3.14.1 (64-bit)' '').Count | Should Be 0
+        @(Get-AppUsers $rows 'Python 3.12.1 (64-bit)' '').Count | Should Be 0
+    }
+    $env:LOCALAPPDATA = $realLocal
+}

@@ -26,6 +26,7 @@ These rules are mandatory. Each one names the mechanism that enforces it.
 | Package scripts | Restore dependencies asks first and warns that package scripts execute code. It uses only the project's own lockfile and package manager, on C: only |
 | Environment check is report-only | `EnvCheck.ps1` only reads PATH, user variables and Python folders. It never installs, removes or edits anything (a unit test fails if write or process-start commands appear). Fixes are described in words for you to do |
 | Dependency map is report-only | `Dependencies.ps1` only reads project files and checks whether paths exist. It runs no tool, writes nothing and deletes nothing (a unit test checks the source) |
+| Check-before-change warnings and the AI brief are report-only | The uninstall warning, Used by column, Home items and the AI brief only read stored results and project files, and write one cache file under Logs\Checks. They never block, install, remove or edit anything; the confirmation still decides |
 | Git is read-only | `GIT_OPTIONAL_LOCKS=0` (no index refresh writes), `core.fsmonitor=false` (repository config cannot launch a helper), ownership protection left on |
 | No security weakening | Never touches Defender, firewall or updates. The execution-policy bypass applies to the dashboard's own processes only |
 | Administrator rights only when needed | Only Optimize-Windows (separate elevated console) and winget installers' own UAC prompts |

@@ -7,6 +7,7 @@ $ErrorActionPreference = 'Stop'
 Write-Host 'Checking the development environment. Nothing is changed or installed.'
 $rows = @(Get-EnvCheck)
 if ($ResultFolder) { Save-Json $rows (Join-Path $ResultFolder 'EnvCheck.json') }
+Write-CheckCache 'Environment' $rows
 foreach ($r in $rows) { Write-Host ('[{0}] {1}: {2}' -f $r.Status, $r.Item, $r.Detail) }
 $warn = @($rows | Where-Object { $_.Status -eq 'Warning' }).Count
 Write-Host ("Result: {0} worth a look." -f $warn)

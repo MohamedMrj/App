@@ -15,6 +15,7 @@ $engine = Join-Path $PSScriptRoot 'Engine'
 . "$engine\Duplicates.ps1"
 . "$engine\Packages.ps1"
 . "$engine\Dependencies.ps1"
+. "$engine\EnvCheck.ps1"
 . "$engine\PackagesOnline.ps1"
 . "$engine\DevCaches.ps1"
 . "$engine\PackageActions.ps1"
@@ -520,7 +521,9 @@ $appFilter=Box-Input $appRow 220
 $appSystem=New-Object Windows.Forms.CheckBox; $appSystem.Text='Include Windows built-in apps'; $appSystem.AutoSize=$true; $appSystem.Margin=New-Object Windows.Forms.Padding(10,12,4,4); $appRow.Controls.Add($appSystem)
 $appInfo=Text-Label '' 9; $appRow.Controls.Add($appInfo)
 $softwareBar.Controls.Add((Text-Label 'Tip: type part of an app name and click Search to find its ID. Installers may ignore the install folder. Nothing is accepted silently: a window may ask you to agree or confirm.' 9))
+$appUses=Text-Label 'Select a program to see which of your projects use it.' 9; $softwareBar.Controls.Add($appUses)
 $softwareGrid=Grid-New; Tab-Layout $softwareTab $softwareGrid $softwareBar
+$softwareGrid.Add_SelectionChanged({ try{ Update-AppUses }catch{} })
 # Packages: everything installed for coding projects (read-only inventory)
 $packagesTab=Tab-New 'Packages' 'Packages' 'Libraries and tools installed for your coding projects on this whole PC. Looking is read-only. Update and Uninstall use the package''s own tool, show a preview and ask first.' 0xE7B8 'Packages'; $pkgBar=Panel-Flow 'TopDown'; $pkgBar.WrapContents=$false
 $pkgRow=Panel-Flow; $pkgBar.Controls.Add($pkgRow)
@@ -624,6 +627,7 @@ $devToolsRow=Panel-Flow; $devToolsBar.Controls.Add($devToolsRow)
 [void](Btn $devToolsRow 'Check environment' { Start-EnvCheck })
 [void](Btn $devToolsRow 'Project dependencies' { Start-DependencyScan })
 [void](Btn $devToolsRow 'Who uses what' { Show-DependencyUsers } $false)
+[void](Btn $devToolsRow 'Copy environment brief for AI' { Copy-AiEnvironmentBrief } $false)
 [void](Btn $devToolsRow 'uv Python versions' { Start-Task 'uv Python versions' '& uv python list --only-installed; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' })
 [void](Btn $devToolsRow 'uv tools' { Start-Task 'uv tools' '& uv tool list; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' })
 [void](Btn $devToolsRow 'npm global packages' { Start-Task 'npm global packages' '& npm.cmd list -g --depth=0; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}' })
@@ -711,6 +715,7 @@ $maintButtons=Panel-Flow; $maintButtons.Dock='Top'; $maintButtons.Padding=New-Ob
 [void](Btn $maintButtons 'Tidy old storage checks' { Tidy-OldAudits })
 [void](Btn $maintButtons 'Run setup again' { Show-SetupWizard $false })
 [void](Btn $maintButtons 'Copy AI instructions' { Copy-AiInstructions })
+[void](Btn $maintButtons 'Copy environment brief for AI' { Copy-AiEnvironmentBrief } $false)
 $maintCard.Tag.Body.Controls.Add($maintButtons)
 $schedCard=New-SettingsCard 'Automatic storage check' 'A read-only storage check on a schedule (quick: C: only, or full: all connected drives), using Windows Task Scheduler. No background service.' 215
 $script:scheduleInfo=New-Object Windows.Forms.Label; $script:scheduleInfo.Dock='Top'; $script:scheduleInfo.Height=78; $script:scheduleInfo.Font=New-Object Drawing.Font('Segoe UI',10)
@@ -1089,13 +1094,16 @@ function Show-Apps {
     $rows=@(foreach($a in $all){
         if(-not $appSystem.Checked -and (Test-BuiltInApp $a)){ continue }
         if($term -and ([string]$a.Name).IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -lt 0){ continue }
-        [pscustomobject]@{Name=$a.Name;Version=$a.Version;Location=$a.Location;Type=$(if([string]$a.Type -eq 'Registry'){'Program'}else{'Store app'})}
+        $used=''
+        if($script:depRows){ $pn=@(Get-AppUserNames (Get-AppUsers $script:depRows ([string]$a.Name) ([string]$a.Location))); if($pn.Count){ $used="$($pn.Count) project(s)" } }
+        [pscustomobject]@{Name=$a.Name;Version=$a.Version;Location=$a.Location;Type=$(if([string]$a.Type -eq 'Registry'){'Program'}else{'Store app'});UsedBy=$used}
     })
-    Fill-Grid $softwareGrid $rows @('Name','Version','Location','Type') 1000
+    Fill-Grid $softwareGrid $rows @('Name','Version','Location','Type','UsedBy') 1000
     $appInfo.Text="$($rows.Count) shown of $($all.Count) found"
 }
 function Refresh-Apps {
     $script:appCache=@(Get-AppSnapshot | Sort-Object Name); $script:appsDirty=$false
+    try{ Load-DepCache }catch{ }
     Show-Apps
 }
 function Package-Search {
@@ -1235,6 +1243,23 @@ function Refresh-Home {
             if([string]$schedLast.Outcome -ne 'Succeeded'){ Add-Attention 'warn' 'The last automatic storage check did not finish.' 'Settings' { $tabs.SelectedTab=$settingsTab }; $n++ }
             elseif(@($schedLast.Alerts).Count){ Add-Attention 'warn' ([string]@($schedLast.Alerts)[0]+' (automatic check)') 'Free up' { $tabs.SelectedTab=$cleanupTab }; $n++ }
         }
+        try{
+            Load-DepCache; Load-EnvCache
+            if($script:depRows){
+                $badDeps=@($script:depRows | Where-Object { $_.Status -eq 'Broken' -or $_.Status -eq 'Missing' })
+                if($badDeps.Count){
+                    $ex=@($badDeps | Select-Object -First 2 | ForEach-Object { "$($_.Project): $($_.Needs)" }) -join '; '
+                    Add-Attention 'bad' "$($badDeps.Count) project dependency problem(s) ($ex)." 'Review' { $tabs.SelectedTab=$devToolsTab; Set-DependencyGrid $script:depRows }; $n++
+                }
+                $globalUse=@($script:depRows | Where-Object { [string]$_.Needs -like '*global install*' } | ForEach-Object { $_.Project } | Select-Object -Unique)
+                if($globalUse.Count){ Add-Attention 'info' "$($globalUse.Count) project(s) depend on a global Python ($((@($globalUse | Select-Object -First 2)) -join ', '))." 'Review' { $tabs.SelectedTab=$devToolsTab; Set-DependencyGrid $script:depRows }; $n++ }
+                if($script:depTime -and ((Get-Date)-$script:depTime).TotalDays -gt 14){ Add-Attention 'info' "Project dependencies were last checked $(Format-Ago $script:depTime)." 'Check now' { $tabs.SelectedTab=$devToolsTab; Start-DependencyScan }; $n++ }
+            }
+            if($script:envRows){
+                $envWarn=@($script:envRows | Where-Object { $_.Status -eq 'Warning' })
+                if($envWarn.Count){ Add-Attention 'warn' "Environment check: $($envWarn.Count) thing(s) worth a look ($(@($envWarn | Select-Object -First 1 | ForEach-Object { $_.Item })))." 'Review' { $tabs.SelectedTab=$devToolsTab; Set-EnvCheckGrid $script:envRows }; $n++ }
+            }
+        }catch{ }
         if($dirty.Count){ Add-Attention 'warn' "$($dirty.Count) project(s) have uncommitted or unpushed Git work." 'Projects' { $projectView.SelectedIndex=0; $tabs.SelectedTab=$projectsTab }; $n++ }
         $inactive=@($proj | Where-Object { (Get-Prop $_ 'Inactive') -and [string](Get-Prop $_ 'Location') -eq 'Active (C:)' })
         if($inactive.Count){ $ib=[long]0; foreach($p in $inactive){$ib+=[long](Get-Prop $p 'TotalBytes')}; Add-Attention 'info' "$($inactive.Count) project(s) on C: unused for $($settings.InactiveDays)+ days ($(Format-Size $ib)). Consider archiving." 'Projects' { $tabs.SelectedTab=$projectsTab }; $n++ }
@@ -1577,7 +1602,9 @@ function Package-Action([string]$action) {
     if($action -eq 'uninstall' -and $loc){throw 'Clear the optional installation folder before uninstalling.'}
     if($loc){Assert-ExternalPath $loc}
     if($loc -and ($loc -notmatch '^[A-Za-z]:\\' -or -not (Test-Path -LiteralPath $loc -PathType Container))){throw 'Choose an existing folder on a local drive.'}
-    if(-not (Ask "${action} package ${id}?`r`n`r`nThe operation will be tracked. Installer agreements and UAC prompts may require your attention. Uninstalling may leave user data behind.")){return}
+    $depWarn=''
+    if($action -eq 'uninstall'){ $depWarn=Get-UninstallDependencyWarning $id }
+    if(-not (Ask "${action} package ${id}?`r`n`r`n${depWarn}The operation will be tracked. Installer agreements and UAC prompts may require your attention. Uninstalling may leave user data behind.")){return}
     $cmd='& '+(Quote-PS (Join-Path $engine 'Install-Tracked.ps1'))+' -Id '+(Quote-PS $id)+' -Action '+(Quote-PS $action)+' -Apply -DashboardConfirmed'
     if($loc){$cmd+=' -Location '+(Quote-PS $loc)}
     Start-Task "$action $id" $cmd
@@ -1765,6 +1792,8 @@ function Start-EnvCheck {
         param($folder)
         $rows=@(ConvertFrom-JsonArray (Get-Content -LiteralPath (Join-Path $folder 'EnvCheck.json') -Raw))
         Set-EnvCheckGrid $rows
+        $c=Read-CheckCache 'Environment'; if($c){ $script:envRows=@($c.Rows); $script:envTime=$c.Time }
+        Refresh-Home
     } '' $true
 }
 function Set-EnvCheckGrid($rows) {
@@ -1774,12 +1803,70 @@ function Set-EnvCheckGrid($rows) {
     Set-Status $(if($w){"Environment check: $w thing(s) worth a look. Click Refresh tools to see installed tools again."}else{'Environment check: nothing wrong found.'})
 }
 # ---- What each project depends on: runtimes, package managers, tools (read-only) ----
-$script:depRows=$null
+$script:depRows=$null; $script:depTime=$null; $script:depExternal=$false; $script:envRows=$null; $script:envTime=$null
+# The last results are kept on disk (Logs\Checks) so they survive a restart and feed Home and Apps.
+function Load-DepCache {
+    if($script:depRows){ return }
+    $c=Read-CheckCache 'Dependencies'
+    if($c){ $script:depRows=@($c.Rows); $script:depTime=$c.Time; $script:depExternal=[bool]$c.ExternalIncluded }
+}
+function Load-EnvCache {
+    if($script:envRows){ return }
+    $c=Read-CheckCache 'Environment'
+    if($c){ $script:envRows=@($c.Rows); $script:envTime=$c.Time }
+}
 function Start-DependencyScan {
     Start-Task 'Reading what projects depend on (read-only)' ('& '+(Quote-PS (Join-Path $engine 'List-Dependencies.ps1'))+' -ResultFolder __TASK_FOLDER__') {
         param($folder)
         Set-DependencyGrid (ConvertFrom-JsonArray (Get-Content -LiteralPath (Join-Path $folder 'Dependencies.json') -Raw))
+        $c=Read-CheckCache 'Dependencies'; if($c){ $script:depTime=$c.Time; $script:depExternal=[bool]$c.ExternalIncluded }
+        Show-Apps; Refresh-Home
     } '' $true
+}
+# Apps page: which projects use the selected program.
+function Update-AppUses {
+    if($softwareGrid.SelectedRows.Count -ne 1){ $appUses.Text='Select a program to see which of your projects use it.'; return }
+    Load-DepCache
+    if(-not $script:depRows){ $appUses.Text='Run Projects, What projects depend on, once to see which projects use each program.'; return }
+    $c=$softwareGrid.SelectedRows[0].Cells
+    $name=[string]$c['Name'].Value
+    $users=@(Get-AppUsers $script:depRows $name ([string]$c['Location'].Value))
+    $age=if($script:depTime){ " (checked $(Format-Ago $script:depTime))" }else{''}
+    if($users.Count){ $appUses.Text="$name is used by: "+((@($users | ForEach-Object { "$($_.Project) [$($_.Needs)]" }) | Select-Object -Unique) -join ';  ')+$age }
+    else{ $appUses.Text="No project uses $name as far as the last scan can tell$age." }
+}
+# Text for the uninstall confirmation: which projects would be affected.
+function Get-UninstallDependencyWarning([string]$id) {
+    try{
+        $form.Cursor=[Windows.Forms.Cursors]::WaitCursor
+        if($null -eq $script:appCache){ $script:appCache=@(Get-AppSnapshot | Sort-Object Name) }
+        Load-DepCache
+        if(-not $script:depRows -or -not $script:depTime -or ((Get-Date)-$script:depTime).TotalHours -gt 24){
+            $s=Get-PccSettings; $scan=Get-DependencyScanRoots $s $false
+            $rows=@(Get-ProjectDependencies -ProjectRoots $scan.Roots -DevRoot $s.DevRoot)
+            Write-CheckCache 'Dependencies' $rows @{ ExternalIncluded=$false }
+            $script:depRows=$rows; $script:depTime=Get-Date; $script:depExternal=$false
+        }
+        $apps=@(Find-AppsForPackageId $script:appCache $id)
+        if(-not $apps.Count){ return "(This ID could not be matched to an installed program, so project use was not checked.)`r`n`r`n" }
+        $users=@(foreach($a in $apps){ Get-AppUsers $script:depRows ([string]$a.Name) ([string]$a.Location) })
+        if($users.Count){
+            $lines=@($users | ForEach-Object { "  - $($_.Project): $($_.Needs)" } | Select-Object -Unique)
+            return "WARNING - these projects use it:`r`n$($lines -join "`r`n")`r`nRemoving it can break them. Open Dev tools, Who uses what, first if unsure.`r`n`r`n"
+        }
+        $extra=if($script:depExternal){''}else{' (Projects on the external drive were not checked.)'}
+        "No project uses it, as far as the last scan can tell.$extra`r`n`r`n"
+    }catch{ "(Project use could not be checked: $($_.Exception.Message))`r`n`r`n" }
+    finally{ $form.Cursor=[Windows.Forms.Cursors]::Default }
+}
+# Facts about this PC plus the standing rules, for pasting into an AI assistant.
+function Copy-AiEnvironmentBrief {
+    Load-DepCache
+    $facts=Get-AiEnvironmentFacts -DepRows @($script:depRows)
+    $text=$facts+"`n`nRULES`n"+(Get-AiInstructions (Get-PccSettings).DevRoot)
+    [Windows.Forms.Clipboard]::SetText($text)
+    $note=if($script:depRows){''}else{"`r`n`r`nTip: run Projects, What projects depend on, first so the brief also lists what each project uses."}
+    Alert "Copied. It lists where Python, uv, Node and your other tools really are on this PC, what each project uses, and your rules. Paste it at the start of a new AI session.$note"
 }
 function Set-DependencyGrid($rows) {
     $script:depRows=@($rows)
@@ -1792,6 +1879,7 @@ function Set-DependencyGrid($rows) {
     Set-Status "Dependencies: $($script:depRows.Count) found in $(@($script:depRows | ForEach-Object { $_.Project } | Select-Object -Unique).Count) project(s); $bad broken or missing, $note worth knowing. Click Who uses what to see it the other way round."
 }
 function Show-DependencyUsers {
+    Load-DepCache
     if(-not $script:depRows){ throw 'Click Project dependencies first.' }
     $users=@(Get-DependencyUsers $script:depRows)
     $lines=@(foreach($u in $users){
@@ -2157,6 +2245,7 @@ if($env:PCC_SMOKE_RESULT){
         }
         try{ $tabs.SelectedTab=$helpTab; Show-Help 'Projects'; $lines.Add("HELPTEXT $($script:helpCurrent.Title) chars=$($helpView.TextLength) commands=$($helpCmds.Items.Count)") }catch{ $lines.Add("HELPTEXT FAIL $($_.Exception.Message)") }
         try{ Set-DependencyGrid @([pscustomobject]@{Project='p';Needs='Python 3.12 (global install)';Detail='d';ProvidedBy='x';Status='Note'}); $lines.Add("DEPS OK rows=$($devToolsGrid.Rows.Count) cols=$($devToolsGrid.Columns.Count) users=$(@(Get-DependencyUsers $script:depRows).Count)") }catch{ $lines.Add("DEPS FAIL $($_.Exception.Message)") }
+        try{ $script:depTime=Get-Date; $script:depRows=@([pscustomobject]@{Project='p';Needs='Node.js';Detail='d';ProvidedBy='C:\Program Files\nodejs\node.exe';Status='OK'}); $w=Get-UninstallDependencyWarning 'OpenJS.NodeJS.LTS'; Update-AppUses; Refresh-Home; $lines.Add("DEPWARN OK len=$($w.Length) first=$(($w -split "`r`n")[0])") }catch{ $lines.Add("DEPWARN FAIL $($_.Exception.Message)") }
         try{ Set-EnvCheckGrid @([pscustomobject]@{Status='Warning';Item='x';Detail='y';Fix='z'}); $lines.Add("ENVCHECK OK rows=$($devToolsGrid.Rows.Count) cols=$($devToolsGrid.Columns.Count)") }catch{ $lines.Add("ENVCHECK FAIL $($_.Exception.Message)") }
         try{ Set-DevStorageGrid @([pscustomobject]@{Name='A'; Kind='Cache'; Bytes=5GB; Files=3; Exists=$true; Status='Measured'; Path='C:\x'},[pscustomobject]@{Name='B'; Kind='WSL'; Bytes=0; Files=0; Exists=$false; Status='Not present'; Path='C:\y'}); $lines.Add("DEVSTORAGE OK rows=$($devToolsGrid.Rows.Count) first=$($devToolsGrid.Rows[0].Cells['Name'].Value) size=$($devToolsGrid.Rows[0].Cells['Size'].Value)"); Refresh-DevTools }catch{ $lines.Add("DEVSTORAGE FAIL $($_.Exception.Message)") }
         try{ $script:pkgCache=@([pscustomobject]@{Ecosystem='Python';Name='requests';Version='2.32.0';Scope='Project';Owner='demo';Location='C:\x'},[pscustomobject]@{Ecosystem='Node';Name='@types/node';Version='20.1.0';Scope='Global';Owner='npm global';Location='C:\y'}); $tabs.SelectedTab=$packagesTab; [Windows.Forms.Application]::DoEvents(); Show-Packages; $pkgFilter.Text='req'; $lines.Add("PACKAGES OK rows=$($pkgGrid.Rows.Count) info=$($pkgInfo.Text)"); $pkgFilter.Text=''; $pkgEco.SelectedItem='Node'; $lines.Add("PACKAGES FILTER rows=$($pkgGrid.Rows.Count)"); $pkgEco.SelectedIndex=0; $script:pkgCache=$null }catch{ $lines.Add("PACKAGES FAIL $($_.Exception.Message)") }

@@ -132,3 +132,64 @@ function Get-EnvCheck {
     }
     $rows.ToArray()
 }
+
+# --- Facts for an AI assistant ---------------------------------------------------------------------------
+# Everything here is read from this PC at the moment of the call. Nothing is changed.
+function Get-AiEnvironmentFacts {
+    [CmdletBinding()]
+    param(
+        [string]$DevRoot,
+        $ProjectRoots = $null,
+        [hashtable]$ExpectedVars = $null,
+        [hashtable]$ActualVars = $null,
+        [string[]]$PythonInstalls = $null,
+        $DepRows = @(),
+        [datetime]$Now = (Get-Date),
+        [scriptblock]$ResolveCommand = { param($n) Find-CommandPaths $n }
+    )
+    if (-not $DevRoot) { $DevRoot = (Get-PccSettings).DevRoot }
+    if ($null -eq $ProjectRoots) { $ProjectRoots = @((Get-PccSettings).ActiveProjectRoots) }
+    if ($null -eq $ExpectedVars) { $ExpectedVars = Get-ExpectedPaths }
+    if ($null -eq $ActualVars) { $ActualVars = @{}; foreach ($k in $ExpectedVars.Keys) { $ActualVars[$k] = [Environment]::GetEnvironmentVariable($k, 'User') } }
+    if ($null -eq $PythonInstalls) { $PythonInstalls = @(Find-PythonInstalls $DevRoot) }
+    $uvDir = Join-Path $DevRoot 'SDKs\Python'
+    $managed = @($PythonInstalls | Where-Object { $_ -and (Test-PathUnderFolder $_ $uvDir) })
+    $global = @($PythonInstalls | Where-Object { $_ -and -not (Test-PathUnderFolder $_ $uvDir) })
+    $first = { param($n) $p = @(& $ResolveCommand $n | Where-Object { $_ }); if ($p.Count) { $p[0] } else { '' } }
+    $L = New-Object System.Collections.Generic.List[string]
+    $L.Add('FACTS ABOUT THIS PC (read from the machine on ' + $Now.ToString('yyyy-MM-dd HH:mm') + '). Trust these over assumptions.')
+    $L.Add('- Development folder: ' + $DevRoot + '. Projects live in: ' + (@($ProjectRoots | ForEach-Object { if ($_ -is [string]) { $_ } else { $_.Root } }) -join '; ') + '.')
+    $pyOnPath = & $first 'python.exe'
+    if ($pyOnPath -match '\\WindowsApps\\') { $pyOnPath = '' }
+    if ($managed.Count) {
+        $L.Add('- Python is managed by uv. Installed interpreters: ' + ($managed -join '; ') + '.')
+    } else {
+        $L.Add('- No uv-managed Python is installed in ' + $uvDir + ' (check with: uv python list --only-installed).')
+    }
+    if ($pyOnPath) { $L.Add('- Plain python on PATH resolves to: ' + $pyOnPath + '.') }
+    else { $L.Add('- Plain python, python3 and py are NOT on PATH on purpose. Do not conclude Python is missing, and do not install it. Use uv: "uv run <script>", "uv sync", "uv python find".') }
+    if ($global.Count) { $L.Add('- A global Python also exists: ' + ($global -join '; ') + '. Some existing projects depend on it. Do not remove, upgrade or reconfigure it. New projects use uv.') }
+    $uv = & $first 'uv.exe'
+    $L.Add('- uv: ' + $(if ($uv) { $uv } else { 'not found on PATH (ask the user; do not install it yourself)' }) + '.')
+    $tools = @(foreach ($t in 'node.exe', 'npm.cmd', 'pnpm.cmd', 'git.exe', 'dotnet.exe', 'docker.exe', 'java.exe') { $p = & $first $t; if ($p) { ($t -replace '\.(exe|cmd)$', '') + ' = ' + $p } })
+    $missing = @(foreach ($t in 'node.exe', 'npm.cmd', 'pnpm.cmd', 'git.exe', 'dotnet.exe', 'docker.exe', 'java.exe') { if (-not (& $first $t)) { $t -replace '\.(exe|cmd)$', '' } })
+    if ($tools.Count) { $L.Add('- Found on PATH: ' + ($tools -join '; ') + '.') }
+    if ($missing.Count) { $L.Add('- Not found on PATH: ' + ($missing -join ', ') + '. "Not on PATH" does not prove it is not installed: check before asking for an install.') }
+    $vars = @(foreach ($k in $ExpectedVars.Keys) { $v = [string]$ActualVars[$k]; if ($v) { $k + '=' + $v } })
+    if ($vars.Count) { $L.Add('- Folder variables already set (use them, do not change them): ' + ($vars -join '; ') + '.') }
+    $byProj = [ordered]@{}
+    foreach ($r in @($DepRows)) {
+        if ($r.Needs -eq '(nothing detected)') { continue }
+        $n = [string]$r.Project
+        if (-not $byProj.Contains($n)) { $byProj[$n] = New-Object System.Collections.Generic.List[string] }
+        $label = [string]$r.Needs
+        if ($r.Status -eq 'Broken' -or $r.Status -eq 'Missing') { $label += ' [' + $r.Status.ToUpper() + ']' }
+        if (-not $byProj[$n].Contains($label)) { $byProj[$n].Add($label) }
+    }
+    if ($byProj.Count) {
+        $L.Add('- What each project uses (from the last dependency scan; ask before changing any of it):')
+        $i = 0
+        foreach ($k in $byProj.Keys) { if ($i -ge 30) { $L.Add('    ... and ' + ($byProj.Count - 30) + ' more'); break }; $L.Add('    ' + $k + ': ' + ($byProj[$k] -join ', ')); $i++ }
+    }
+    ($L -join "`n")
+}

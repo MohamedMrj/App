@@ -209,3 +209,61 @@ function Get-DependencyUsers($Rows) {
     }
     $out.ToArray()
 }
+
+# Project roots for a scan: this PC's active roots, plus the external roots when the registered drive is verified online.
+function Get-DependencyScanRoots($Settings, [bool]$AllowExternal) {
+    $roots = @($Settings.ActiveProjectRoots)
+    $ext = $false
+    if ($AllowExternal -and (Test-ExternalDrive -NoCache)) {
+        foreach ($r in @($Settings.ExternalProjectRoots)) {
+            $loc = if ($r -eq $Settings.ArchiveRoot) { 'Archived (external)' } else { 'External' }
+            $roots += [pscustomobject]@{ Root = $r; Location = $loc }
+        }
+        $ext = $true
+    }
+    [pscustomobject]@{ Roots = $roots; ExternalIncluded = $ext }
+}
+
+# --- Which projects use an installed program (Apps page, uninstall warning) -------------------------------
+# A dependency row is matched to a program when the file that provides it lies inside the program's install
+# folder, or (for tools found on PATH) when the program's name contains the dependency name.
+function Get-DepProvidedPath([string]$ProvidedBy) {
+    if ($ProvidedBy -match '([A-Za-z]:\\.*?\.(exe|cmd|bat))') { return $Matches[1] }
+    ''
+}
+function Get-AppUsers($DepRows, [string]$AppName, [string]$AppLocation) {
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($r in @($DepRows)) {
+        if ($r.Needs -eq '(nothing detected)') { continue }
+        $p = Get-DepProvidedPath ([string]$r.ProvidedBy)
+        if (-not $p) { continue }
+        $hit = $false
+        if ($AppLocation -and (Test-DepUnder $p $AppLocation)) { $hit = $true }
+        elseif ($AppName -and $r.Needs -match '^Python ([\d.]+) \(global install\)') {
+            # The python.org installer registers no install folder, so match the version in its name (Python 3.12.10 ...).
+            if ($AppName -match ('(?i)^Python ' + [regex]::Escape($Matches[1]) + '([^0-9.]|$)')) { $hit = $true }
+        }
+        elseif ($AppName -and $r.Needs -notlike 'Python*') {
+            $base = ([string]$r.Needs) -replace '\s*\(.*\)\s*$', ''
+            if ($base.Length -ge 2 -and $AppName -match ('(?i)(^|[^a-z0-9])' + [regex]::Escape($base) + '([^a-z0-9]|$)')) { $hit = $true }
+        }
+        if ($hit) { $out.Add($r) }
+    }
+    $out.ToArray()
+}
+function Get-AppUserNames($Users) { @(@($Users) | Where-Object { $null -ne $_ } | ForEach-Object { $_.Project } | Select-Object -Unique) }
+
+# Installed programs that a winget id probably refers to (the id has no link to the registry name, so match by product word).
+function Find-AppsForPackageId($Apps, [string]$Id) {
+    $parts = @($Id -split '\.' | Where-Object { $_ })
+    if (-not $parts.Count) { return @() }
+    $tok = if ($parts.Count -ge 2) { $parts[1] } else { $parts[0] }
+    $tn = ($tok -replace '[^A-Za-z0-9]', '').ToLowerInvariant()
+    if ($tn.Length -lt 2) { return @() }
+    @(@($Apps) | Where-Object {
+        $name = [string]$_.Name
+        $nn = ($name -replace '[^A-Za-z0-9]', '').ToLowerInvariant()
+        if ($tn.Length -ge 5) { $nn.Contains($tn) }
+        else { $name -match ('(?i)(^|[^a-z0-9])' + [regex]::Escape($tok) + '([^a-z0-9]|$)') }
+    })
+}
