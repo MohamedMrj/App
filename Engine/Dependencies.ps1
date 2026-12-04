@@ -172,21 +172,27 @@ function Get-ProjectDependencies {
           [string]$UnityEditorRoot = (Join-Path $env:ProgramFiles 'Unity\Hub\Editor'),
           [scriptblock]$Progress)
     $all = New-Object System.Collections.Generic.List[object]
-    foreach ($root in @($ProjectRoots)) {
-        if (-not [IO.Directory]::Exists($root)) { continue }
+    foreach ($entry in @($ProjectRoots)) {
+        # A root is a path (active project) or an object { Root; Location } (external roots get a label in front).
+        $root = if ($entry -is [string]) { $entry } else { [string]$entry.Root }
+        $tag = ''
+        if ($entry -isnot [string] -and $entry.PSObject.Properties['Location']) {
+            if ($entry.Location -like 'Archived*') { $tag = '[Archived] ' } elseif ($entry.Location -like 'External*') { $tag = '[External] ' }
+        }
+        if (-not $root -or -not [IO.Directory]::Exists($root)) { continue }
         foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue)) {
             if (($d.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $d.Name.StartsWith('.')) { continue }
-            if ($Progress) { & $Progress "Reading $($d.Name)" }
-            $spots = @(@{ Dir = $d.FullName; Name = $d.Name })
+            if ($Progress) { & $Progress "Reading $tag$($d.Name)" }
+            $spots = @(@{ Dir = $d.FullName; Name = ($tag + $d.Name) })
             foreach ($s in @(Get-ChildItem -LiteralPath $d.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
                 if (($s.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $s.Name.StartsWith('.') -or $s.Name -in @('node_modules', 'venv')) { continue }
-                $spots += @{ Dir = $s.FullName; Name = ($d.Name + '\' + $s.Name) }
+                $spots += @{ Dir = $s.FullName; Name = ($tag + $d.Name + '\' + $s.Name) }
             }
             $before = $all.Count
             foreach ($sp in $spots) {
                 foreach ($r in @(Get-FolderDependencies -Project $sp.Name -Dir $sp.Dir -DevRoot $DevRoot -Resolve $Resolve -UnityEditorRoot $UnityEditorRoot)) { if ($r) { $all.Add($r) } }
             }
-            if ($all.Count -eq $before) { $all.Add((New-DepRow $d.Name '(nothing detected)' 'No Python, Node, .NET, Java, Rust, Go, Docker or Unity files found' '' 'OK')) }
+            if ($all.Count -eq $before) { $all.Add((New-DepRow ($tag + $d.Name) '(nothing detected)' 'No Python, Node, .NET, Java, Rust, Go, Docker or Unity files found' '' 'OK')) }
         }
     }
     $all.ToArray()

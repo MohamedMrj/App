@@ -825,3 +825,26 @@ Describe 'Project dependency map' {
     }
     $env:LOCALAPPDATA = $realLocal
 }
+
+Describe 'Project dependency map, external roots' {
+    $realLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"
+    . "$engine\Dependencies.ps1"
+    $ext = Join-Path $TestDrive 'ExtRoot'; $arc = Join-Path $TestDrive 'ArcRoot'
+    New-Item -ItemType Directory -Force "$ext\webapp", "$arc\oldtool", "$arc\.pcc-manifests" | Out-Null
+    Set-Content "$ext\webapp\package.json" '{}'; Set-Content "$arc\oldtool\go.mod" 'go 1.22'
+    $resolve = { param($n) '' }
+    $rows = @(Get-ProjectDependencies -ProjectRoots @(
+        [pscustomobject]@{ Root = $ext; Location = 'External' },
+        [pscustomobject]@{ Root = $arc; Location = 'Archived (external)' }) -DevRoot "$TestDrive\D" -Resolve $resolve)
+    It 'labels external and archived projects and skips .pcc- folders' {
+        @($rows | Where-Object { $_.Project -eq '[External] webapp' }).Count | Should BeGreaterThan 0
+        @($rows | Where-Object { $_.Project -eq '[Archived] oldtool' -and $_.Needs -eq 'Go' }).Count | Should Be 1
+        @($rows | Where-Object { $_.Project -like '*pcc*' }).Count | Should Be 0
+    }
+    It 'still accepts plain path strings' {
+        @(Get-ProjectDependencies -ProjectRoots @($ext) -DevRoot "$TestDrive\D" -Resolve $resolve | Where-Object { $_.Project -eq 'webapp' }).Count | Should BeGreaterThan 0
+    }
+    $env:LOCALAPPDATA = $realLocal
+}
