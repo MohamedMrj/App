@@ -766,3 +766,62 @@ Describe 'Environment check' {
     }
     $env:LOCALAPPDATA = $realLocal
 }
+
+Describe 'Project dependency map' {
+    $realLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"
+    . "$engine\Dependencies.ps1"
+    $dev = Join-Path $TestDrive 'DevD'
+    $roots = Join-Path $TestDrive 'ProjD'
+    $uvHome = "$dev\SDKs\Python\cpython-3.12.16"; $globalHome = "$TestDrive\GlobalPy"
+    New-Item -ItemType Directory -Force $uvHome, $globalHome | Out-Null
+    foreach ($h in $uvHome, $globalHome) { Set-Content "$h\python.exe" 'x' }
+    function New-Proj($name, $files) {
+        $d = Join-Path $roots $name; New-Item -ItemType Directory -Force $d | Out-Null
+        foreach ($k in $files.Keys) { $f = Join-Path $d $k; New-Item -ItemType Directory -Force (Split-Path -Parent $f) | Out-Null; Set-Content -LiteralPath $f -Value $files[$k] }
+    }
+    New-Proj 'uvproj' @{ '.venv\pyvenv.cfg' = "home = $uvHome`r`nversion = 3.12.16"; 'pyproject.toml' = 'requires-python = ">=3.12"'; 'uv.lock' = '' }
+    New-Proj 'globproj' @{ '.venv\pyvenv.cfg' = "home = $globalHome`r`nversion = 3.12.10"; 'requirements.txt' = 'x' }
+    New-Proj 'brokenproj' @{ '.venv\pyvenv.cfg' = "home = $TestDrive\GonePython`r`nversion = 3.11.0"; 'requirements.txt' = 'x' }
+    New-Proj 'nodeproj' @{ 'package.json' = '{"engines":{"node":">=20"},"packageManager":"pnpm@9.1.0"}' }
+    New-Proj 'dotnet' @{ 'a.csproj' = '<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>' }
+    New-Proj 'unity' @{ 'ProjectSettings\ProjectVersion.txt' = 'm_EditorVersion: 2022.3.1f1' }
+    New-Proj 'empty' @{ 'notes.txt' = 'hi' }
+    $have = @{ 'node.exe' = 'C:\n\node.exe'; 'uv.exe' = 'C:\u\uv.exe' }
+    $resolve = { param($n) if ($have.ContainsKey($n)) { $have[$n] } else { '' } }
+    $rows = @(Get-ProjectDependencies -ProjectRoots @($roots) -DevRoot $dev -Resolve $resolve -UnityEditorRoot "$TestDrive\Unity")
+    function Pick($proj, $like) { @($rows | Where-Object { $_.Project -eq $proj -and $_.Needs -like $like }) }
+    It 'recognises a uv-managed Python as fine' {
+        $r = @(Pick 'uvproj' 'Python 3.12.16*'); $r.Count | Should Be 1
+        $r[0].Needs | Should Match 'uv-managed'; $r[0].Status | Should Be 'OK'
+    }
+    It 'marks a project that depends on a global Python' {
+        $r = Pick 'globproj' 'Python*'; $r[0].Needs | Should Match 'global install'; $r[0].Status | Should Be 'Note'
+    }
+    It 'marks an environment whose Python is gone as Broken' { (Pick 'brokenproj' 'Python*')[0].Status | Should Be 'Broken' }
+    It 'reads Node and the package manager from package.json' {
+        (Pick 'nodeproj' 'Node.js')[0].Status | Should Be 'OK'
+        (Pick 'nodeproj' 'Node.js')[0].Detail | Should Match '>=20'
+        (Pick 'nodeproj' 'pnpm')[0].Status | Should Be 'Missing'
+    }
+    It 'reads .NET target frameworks and the uv tool of a uv project' {
+        (Pick 'dotnet' '.NET SDK')[0].Detail | Should Match 'net8.0'
+        (Pick 'dotnet' '.NET SDK')[0].Status | Should Be 'Missing'
+        (Pick 'uvproj' 'uv')[0].Status | Should Be 'OK'
+    }
+    It 'checks the Unity editor version' { (Pick 'unity' 'Unity Editor')[0].Status | Should Be 'Missing' }
+    It 'lists a project with nothing recognisable' { (Pick 'empty' '(nothing*')[0].Status | Should Be 'OK' }
+    It 'gives the reverse view: which projects use each dependency' {
+        $u = @(Get-DependencyUsers $rows)
+        $g = @($u | Where-Object { $_.Needs -like '*global install*' })
+        $g.Count | Should Be 1
+        $g[0].UsedBy | Should Be 'globproj'
+        $g[0].Notes | Should Be 1
+    }
+    It 'is read-only: no tool is run and nothing is written or deleted' {
+        $src = Get-Content -LiteralPath "$engine\Dependencies.ps1", "$engine\List-Dependencies.ps1" -Raw | Out-String
+        $src | Should Not Match 'Remove-Item|\.Delete\(|Start-Process|Invoke-Expression|Set-Content|Out-File|WriteAllText|SetEnvironmentVariable\('
+    }
+    $env:LOCALAPPDATA = $realLocal
+}

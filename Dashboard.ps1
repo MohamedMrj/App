@@ -14,6 +14,7 @@ $engine = Join-Path $PSScriptRoot 'Engine'
 . "$engine\Setup.ps1"
 . "$engine\Duplicates.ps1"
 . "$engine\Packages.ps1"
+. "$engine\Dependencies.ps1"
 . "$engine\PackagesOnline.ps1"
 . "$engine\DevCaches.ps1"
 . "$engine\PackageActions.ps1"
@@ -589,6 +590,7 @@ $projectRow.Controls.Add((Text-Label 'Selected project:' 10 $true))
 [void](Btn $projectRow 'Open in VS Code' { Open-ProjectCode } $false)
 [void](Btn $projectRow 'Details' { Show-ProjectDetails } $false)
 [void](Btn $projectRow 'Restore dependencies' { Restore-ProjectDependencies })
+[void](Btn $projectRow 'What projects depend on' { $tabs.SelectedTab=$devToolsTab; Start-DependencyScan })
 $projectRow2=Panel-Flow; $projectsBar.Controls.Add($projectRow2)
 $projectRow2.Controls.Add((Text-Label 'External drive:' 10 $true))
 [void](Btn $projectRow2 'Archive to external drive...' { Start-ArchivePreflight })
@@ -620,6 +622,8 @@ $devToolsRow=Panel-Flow; $devToolsBar.Controls.Add($devToolsRow)
 [void](Btn $devToolsRow 'Clean dev caches' { Start-DevCachePreview })
 [void](Btn $devToolsRow 'Measure dev storage' { Start-DevStorageReport })
 [void](Btn $devToolsRow 'Check environment' { Start-EnvCheck })
+[void](Btn $devToolsRow 'Project dependencies' { Start-DependencyScan })
+[void](Btn $devToolsRow 'Who uses what' { Show-DependencyUsers } $false)
 [void](Btn $devToolsRow 'uv Python versions' { Start-Task 'uv Python versions' '& uv python list --only-installed; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' })
 [void](Btn $devToolsRow 'uv tools' { Start-Task 'uv tools' '& uv tool list; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' })
 [void](Btn $devToolsRow 'npm global packages' { Start-Task 'npm global packages' '& npm.cmd list -g --depth=0; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}' })
@@ -1769,6 +1773,34 @@ function Set-EnvCheckGrid($rows) {
     $w=@($rows | Where-Object { $_.Status -eq 'Warning' }).Count
     Set-Status $(if($w){"Environment check: $w thing(s) worth a look. Click Refresh tools to see installed tools again."}else{'Environment check: nothing wrong found.'})
 }
+# ---- What each project depends on: runtimes, package managers, tools (read-only) ----
+$script:depRows=$null
+function Start-DependencyScan {
+    Start-Task 'Reading what projects depend on (read-only)' ('& '+(Quote-PS (Join-Path $engine 'List-Dependencies.ps1'))+' -ResultFolder __TASK_FOLDER__') {
+        param($folder)
+        Set-DependencyGrid (ConvertFrom-JsonArray (Get-Content -LiteralPath (Join-Path $folder 'Dependencies.json') -Raw))
+    } '' $true
+}
+function Set-DependencyGrid($rows) {
+    $script:depRows=@($rows)
+    $order=@{Broken=0;Missing=1;Note=2;OK=3}
+    $view=@($script:depRows | Sort-Object { if($order.ContainsKey([string]$_.Status)){$order[[string]$_.Status]}else{9} },{ $_.Project },{ $_.Needs } | ForEach-Object {
+        [pscustomobject]@{Project=$_.Project;Needs=$_.Needs;Detail=$_.Detail;'Provided by'=$_.ProvidedBy;Status=$_.Status} })
+    Fill-Grid $devToolsGrid $view @('Project','Needs','Detail','Provided by','Status')
+    $bad=@($script:depRows | Where-Object { $_.Status -eq 'Broken' -or $_.Status -eq 'Missing' }).Count
+    $note=@($script:depRows | Where-Object { $_.Status -eq 'Note' }).Count
+    Set-Status "Dependencies: $($script:depRows.Count) found in $(@($script:depRows | ForEach-Object { $_.Project } | Select-Object -Unique).Count) project(s); $bad broken or missing, $note worth knowing. Click Who uses what to see it the other way round."
+}
+function Show-DependencyUsers {
+    if(-not $script:depRows){ throw 'Click Project dependencies first.' }
+    $users=@(Get-DependencyUsers $script:depRows)
+    $lines=@(foreach($u in $users){
+        $flag=if([int]$u.BrokenOrMissing){"   ** $($u.BrokenOrMissing) broken or missing **"}elseif([int]$u.Notes){"   ($($u.Notes) worth knowing)"}else{''}
+        "$($u.Needs)  -  $($u.Projects) project(s)$flag`r`n    $($u.UsedBy)"
+    })
+    $text=("Each line is something your projects need, with the projects that need it. Check this before removing or changing a program.`r`n`r`n"+($lines -join "`r`n`r`n"))
+    [void](Show-TextDialog 'Who uses what' $text 'Close' '')
+}
 # Standing instructions for AI coding agents, with this PC's development folder filled in.
 function Copy-AiInstructions {
     $text=Get-AiInstructions (Get-PccSettings).DevRoot
@@ -2124,6 +2156,7 @@ if($env:PCC_SMOKE_RESULT){
             try{ Switch-Theme $script:startTheme }catch{}
         }
         try{ $tabs.SelectedTab=$helpTab; Show-Help 'Projects'; $lines.Add("HELPTEXT $($script:helpCurrent.Title) chars=$($helpView.TextLength) commands=$($helpCmds.Items.Count)") }catch{ $lines.Add("HELPTEXT FAIL $($_.Exception.Message)") }
+        try{ Set-DependencyGrid @([pscustomobject]@{Project='p';Needs='Python 3.12 (global install)';Detail='d';ProvidedBy='x';Status='Note'}); $lines.Add("DEPS OK rows=$($devToolsGrid.Rows.Count) cols=$($devToolsGrid.Columns.Count) users=$(@(Get-DependencyUsers $script:depRows).Count)") }catch{ $lines.Add("DEPS FAIL $($_.Exception.Message)") }
         try{ Set-EnvCheckGrid @([pscustomobject]@{Status='Warning';Item='x';Detail='y';Fix='z'}); $lines.Add("ENVCHECK OK rows=$($devToolsGrid.Rows.Count) cols=$($devToolsGrid.Columns.Count)") }catch{ $lines.Add("ENVCHECK FAIL $($_.Exception.Message)") }
         try{ Set-DevStorageGrid @([pscustomobject]@{Name='A'; Kind='Cache'; Bytes=5GB; Files=3; Exists=$true; Status='Measured'; Path='C:\x'},[pscustomobject]@{Name='B'; Kind='WSL'; Bytes=0; Files=0; Exists=$false; Status='Not present'; Path='C:\y'}); $lines.Add("DEVSTORAGE OK rows=$($devToolsGrid.Rows.Count) first=$($devToolsGrid.Rows[0].Cells['Name'].Value) size=$($devToolsGrid.Rows[0].Cells['Size'].Value)"); Refresh-DevTools }catch{ $lines.Add("DEVSTORAGE FAIL $($_.Exception.Message)") }
         try{ $script:pkgCache=@([pscustomobject]@{Ecosystem='Python';Name='requests';Version='2.32.0';Scope='Project';Owner='demo';Location='C:\x'},[pscustomobject]@{Ecosystem='Node';Name='@types/node';Version='20.1.0';Scope='Global';Owner='npm global';Location='C:\y'}); $tabs.SelectedTab=$packagesTab; [Windows.Forms.Application]::DoEvents(); Show-Packages; $pkgFilter.Text='req'; $lines.Add("PACKAGES OK rows=$($pkgGrid.Rows.Count) info=$($pkgInfo.Text)"); $pkgFilter.Text=''; $pkgEco.SelectedItem='Node'; $lines.Add("PACKAGES FILTER rows=$($pkgGrid.Rows.Count)"); $pkgEco.SelectedIndex=0; $script:pkgCache=$null }catch{ $lines.Add("PACKAGES FAIL $($_.Exception.Message)") }
