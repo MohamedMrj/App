@@ -68,7 +68,7 @@ $script:HelpTopics = @{
     'Software'='Software'; 'Cleanup'='Cleanup'; 'Development'='Development'; 'Projects'='Projects'
     'Archives'='Archive, restore and back up projects'
     'Dev tools'='Dev tools'; 'System'='System and Activity'; 'Activity'='System and Activity'
-    'Help'='Quick reference'; 'Scripts'='Scripts'; 'Wi-Fi'='Wi-Fi and network'
+    'Help'='Quick reference'; 'Scripts'='Scripts'; 'Wi-Fi'='Wi-Fi and network'; 'Startup'='Startup programs'
 }
 # Keep this file ASCII-only: Windows PowerShell 5.1 reads BOM-less scripts
 # as ANSI, so non-ASCII literals here would not match the UTF-8 handbook.

@@ -2,12 +2,13 @@
 # Worker entry point for the Wi-Fi page. Read-only. Writes Result.json:
 #   { Title, Verdict, Columns[], Rows[] }  which the dashboard shows in a table.
 [CmdletBinding()]param(
-    [Parameter(Mandatory)][ValidateSet('Current', 'Scan', 'Quality', 'Profiles', 'Devices')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Current', 'Scan', 'Quality', 'Profiles', 'Devices', 'Speed')][string]$Action,
     [string]$ResultFolder
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\Common.ps1"
 . "$PSScriptRoot\Wifi.ps1"
+. "$PSScriptRoot\Speed.ps1"
 
 function Save-Result([string]$Title, [string]$Verdict, [string[]]$Columns, $Rows) {
     Write-Host $Verdict
@@ -20,11 +21,15 @@ try {
 switch ($Action) {
     'Current' {
         Write-Host 'Reading the current Wi-Fi connection. Nothing is changed.'
-        $if = @(Get-Interfaces)
+        $limited = $false
+        try { $if = @(Get-Interfaces) } catch {
+            if ($_.Exception.Message -ne 'WLAN_LOCATION') { throw }
+            $limited = $true; $b = Get-WifiBasicInfo; $if = @(); if ($b) { $if = @($b) }
+        }
         if (-not $if.Count) { Save-Result 'Current connection' 'No Wi-Fi adapter was found (or the WLAN service is off).' @('Item', 'Value') @(); return }
         $i = $if[0]
-        $script:LastScanAps = @(Get-Aps)
-        $adv = Get-ChannelAdvice $script:LastScanAps
+        $script:LastScanAps = @(); $adv = $null
+        if (-not $limited) { $script:LastScanAps = @(Get-Aps); $adv = Get-ChannelAdvice $script:LastScanAps }
         $rows = @(
             [pscustomobject]@{ Item = 'Adapter'; Value = $i.Name }
             [pscustomobject]@{ Item = 'State'; Value = $i.State }
@@ -38,7 +43,12 @@ switch ($Action) {
             [pscustomobject]@{ Item = 'Send speed'; Value = ('{0} Mbps' -f $i.TxMbps) }
             [pscustomobject]@{ Item = 'Security'; Value = ($i.Auth + ' / ' + $i.Cipher) }
         )
-        Save-Result 'Current connection' (Get-WifiVerdict $i $adv) @('Item', 'Value') $rows
+        if ($limited) {
+            $rows = @($rows | Where-Object { $_.Item -notin 'Access point (BSSID)', 'Wi-Fi standard', 'Security' })
+            $rows += [pscustomobject]@{ Item = 'Signal strength'; Value = ('{0} dBm' -f $i.RssiDbm) }
+            $rows += [pscustomobject]@{ Item = 'Not shown'; Value = 'Access point, Wi-Fi standard and security (Windows hides them while Location is off for desktop apps)' }
+        }
+        Save-Result 'Current connection' ((Get-WifiVerdict $i $adv) + $(if ($limited) { ' (Basic details only: Windows is hiding the rest. Turn on Location for full details.)' } else { '' })) @('Item', 'Value') $rows
     }
     'Scan' {
         Write-Host 'Scanning for nearby networks. Nothing is changed.'
@@ -80,7 +90,7 @@ switch ($Action) {
             try { [void](Resolve-DnsName $d -Type A -DnsOnly -ErrorAction Stop); $ms = $sw.Elapsed.TotalMilliseconds; $rows.Add([pscustomobject]@{ Target = "DNS lookup $d"; Status = $(if ($ms -ge 300) { 'Warning' } else { 'OK' }); AvgMs = [math]::Round($ms, 1); JitterMs = ''; MaxMs = ''; LossPct = '' }) }
             catch { $rows.Add([pscustomobject]@{ Target = "DNS lookup $d"; Status = 'Attention'; AvgMs = ''; JitterMs = ''; MaxMs = ''; LossPct = 'failed' }); $worst = 'Attention' }
         }
-        $if = $null; try { $if = @(Get-Interfaces) | Select-Object -First 1 } catch { Write-Host '(Signal history not updated: Windows is not giving Wi-Fi details.)' }
+        $if = $null; try { $if = @(Get-Interfaces) | Select-Object -First 1 } catch { try { $if = Get-WifiBasicInfo } catch { Write-Host '(Signal history not updated: no Wi-Fi details available.)' } }
         if ($if -and $if.Ssid) { try { Add-WifiHistory $if (Get-PingStats $times[$targets[$targets.Count - 1].Name].ToArray()) } catch {} }
         $r0 = $rows[0]
         $verdict = switch ($worst) {
@@ -104,7 +114,22 @@ switch ($Action) {
         $bad = @($rows | Where-Object { $_.Status -eq 'Attention' }).Count; $warn = @($rows | Where-Object { $_.Status -eq 'Warning' }).Count
         Save-Result 'Saved networks' ("{0} saved network(s): {1} need attention, {2} worth a look." -f $rows.Count, $bad, $warn) @('Network', 'Status', 'Security', 'AutoConnect', 'Note') ($rows | Sort-Object { if ($_.Status -eq 'Attention') { 0 } elseif ($_.Status -eq 'Warning') { 1 } else { 2 } })
     }
-    'Devices' {
+    'Speed' {
+        Write-Host ('Internet speed test against {0} (about 25 MB down and 8 MB up, at most 40 seconds).' -f $script:SpeedDefaults.Host)
+        $r = Invoke-SpeedTest -Progress { param($m) Write-Host $m }
+        $fmt = { param($v, $u) if ($null -eq $v) { 'failed' } else { '{0} {1}' -f $v, $u } }
+        $rows = @(
+            [pscustomobject]@{ Test = 'Download'; Result = (& $fmt $r.DownMbps 'Mbps'); Detail = ('{0:N1} MB received' -f ($r.DownBytes / 1MB)) }
+            [pscustomobject]@{ Test = 'Upload'; Result = (& $fmt $r.UpMbps 'Mbps'); Detail = ('{0:N1} MB sent' -f ($r.UpBytes / 1MB)) }
+            [pscustomobject]@{ Test = 'Latency'; Result = (& $fmt $r.LatencyMs 'ms'); Detail = 'median of 5 small requests' }
+        )
+        $link = ''
+        try { $b = Get-WifiBasicInfo; if ($b -and $b.RxMbps) { $link = (' Your Wi-Fi link speed is {0} Mbps; internet speed is also limited by your provider plan.' -f $b.RxMbps); $rows += [pscustomobject]@{ Test = 'Wi-Fi link speed'; Result = ('{0} Mbps' -f $b.RxMbps); Detail = 'between this PC and the router, not the internet' } } } catch {}
+        foreach ($e in $r.Errors) { $rows += [pscustomobject]@{ Test = 'Problem'; Result = ''; Detail = $e } }
+        $verdict = if ($null -eq $r.DownMbps -and $null -eq $r.UpMbps) { 'The speed test could not reach the test server. Check your internet connection (or a firewall or proxy).' }
+                   else { ('Download {0}, upload {1}, latency {2}.{3}' -f (& $fmt $r.DownMbps 'Mbps'), (& $fmt $r.UpMbps 'Mbps'), (& $fmt $r.LatencyMs 'ms'), $link) }
+        Save-Result 'Internet speed' $verdict @('Test', 'Result', 'Detail') $rows
+    }    'Devices' {
         Write-Host 'Looking for devices on your own network (ping sweep of your local subnet only). No ports are scanned.'
         $cfg = @(Get-NetIPConfiguration -ErrorAction Stop | Where-Object { $_.IPv4DefaultGateway -and $_.IPv4Address }) | Select-Object -First 1
         if (-not $cfg) { Save-Result 'Devices on my network' 'No active network connection found.' @('Ip') @(); return }

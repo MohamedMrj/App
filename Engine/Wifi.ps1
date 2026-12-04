@@ -214,3 +214,71 @@ function Add-SignalSample($List, $Sample, [int]$Max = 90) {
     $List.Add($Sample)
     while ($List.Count -gt $Max) { $List.RemoveAt(0) }
 }
+
+# ---- Basic Wi-Fi facts that Windows gives WITHOUT the Location permission ---------------------------
+# The WLAN API refuses the network name, BSSID and security without Location, but still gives the link
+# state, channel and signal strength (RSSI). The live graph and "Current connection" use this.
+function Initialize-WlanNative {
+    if ('PccWlan' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PccWlan {
+    [DllImport("wlanapi.dll")] static extern int WlanOpenHandle(uint v, IntPtr r, out uint neg, out IntPtr h);
+    [DllImport("wlanapi.dll")] static extern int WlanEnumInterfaces(IntPtr h, IntPtr r, out IntPtr list);
+    [DllImport("wlanapi.dll")] static extern int WlanQueryInterface(IntPtr h, ref Guid g, int op, IntPtr r, out int size, out IntPtr data, IntPtr type);
+    [DllImport("wlanapi.dll")] static extern void WlanFreeMemory(IntPtr p);
+    [DllImport("wlanapi.dll")] static extern int WlanCloseHandle(IntPtr h, IntPtr r);
+    // Returns { adapterCount, state, channel, rssi, channelOk, rssiOk } for the first Wi-Fi interface, or null on API failure.
+    public static int[] Read() {
+        uint neg; IntPtr h;
+        if (WlanOpenHandle(2, IntPtr.Zero, out neg, out h) != 0) return null;
+        try {
+            IntPtr list;
+            if (WlanEnumInterfaces(h, IntPtr.Zero, out list) != 0) return null;
+            try {
+                int count = Marshal.ReadInt32(list);
+                if (count < 1) return new int[] { 0, 0, 0, 0, 0, 0 };
+                byte[] gb = new byte[16];
+                Marshal.Copy(IntPtr.Add(list, 8), gb, 0, 16);
+                Guid g = new Guid(gb);
+                int state = Marshal.ReadInt32(IntPtr.Add(list, 8 + 16 + 512));
+                int channel = 0, rssi = 0, size; IntPtr data; int chOk = 0, rsOk = 0;
+                if (WlanQueryInterface(h, ref g, 8, IntPtr.Zero, out size, out data, IntPtr.Zero) == 0) { channel = Marshal.ReadInt32(data); chOk = 1; WlanFreeMemory(data); }
+                if (WlanQueryInterface(h, ref g, 0x10000102, IntPtr.Zero, out size, out data, IntPtr.Zero) == 0) { rssi = Marshal.ReadInt32(data); rsOk = 1; WlanFreeMemory(data); }
+                return new int[] { count, state, channel, rssi, chOk, rsOk };
+            } finally { WlanFreeMemory(list); }
+        } finally { WlanCloseHandle(h, IntPtr.Zero); }
+    }
+}
+'@
+}
+
+# Windows' own approximation: quality 0-100 from RSSI in dBm (-100 = 0, -50 = 100).
+function ConvertTo-SignalQuality([int]$Rssi) { [int][math]::Max(0, [math]::Min(100, 2 * ($Rssi + 100))) }
+
+# Same shape as ConvertFrom-WlanInterfaces (plus RssiDbm and Limited). $null when there is no Wi-Fi adapter.
+function Get-WifiBasicInfo {
+    Initialize-WlanNative
+    $r = [PccWlan]::Read()
+    if ($null -eq $r) { throw 'The Windows Wi-Fi service (WLAN AutoConfig) did not answer.' }
+    if ($r[0] -lt 1) { return $null }
+    $up = ($r[1] -eq 1)
+    $name = ''; $ssid = ''; $rx = 0.0; $tx = 0.0
+    try {
+        $ad = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.PhysicalMediaType -like '*802.11*' }) | Select-Object -First 1
+        if ($ad) {
+            $name = $ad.Name
+            if ($ad.ReceiveLinkSpeed) { $rx = [math]::Round([double]$ad.ReceiveLinkSpeed / 1e6, 1) }
+            if ($ad.TransmitLinkSpeed) { $tx = [math]::Round([double]$ad.TransmitLinkSpeed / 1e6, 1) }
+            if ($up) { try { $ssid = [string](Get-NetConnectionProfile -InterfaceAlias $ad.Name -ErrorAction Stop | Select-Object -First 1).Name } catch {} }
+        }
+    } catch {}
+    $ch = $(if ($r[4] -eq 1) { $r[2] } else { 0 })
+    [pscustomobject]@{
+        Name = $name; State = $(if ($up) { 'connected' } else { 'disconnected' }); Ssid = $(if ($up) { $ssid } else { '' }); Bssid = ''; Radio = ''; Auth = ''; Cipher = ''
+        Band = (Get-WifiBand '' $ch); Channel = $ch; RxMbps = $rx; TxMbps = $tx
+        Signal = $(if ($up -and $r[5] -eq 1) { ConvertTo-SignalQuality $r[3] } else { 0 })
+        RssiDbm = $(if ($up -and $r[5] -eq 1) { $r[3] } else { $null }); Limited = $true
+    }
+}

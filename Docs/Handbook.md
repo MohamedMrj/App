@@ -1,6 +1,6 @@
 ﻿# PC management handbook
 
-Personal reference • Windows 11 • PC Control Center 1.8.0 • 2 December 2026
+Personal reference • Windows 11 • PC Control Center 1.9.0 • 2 December 2026
 
 Your setup is intended to make storage predictable, not to eliminate every Windows-managed file. Use this handbook whenever installing an application, creating a project, reclaiming space, or checking where files went. Keep it on C: so it is available without the external drive. This handbook ships with PC Control Center (`App\Docs\Handbook.md`) and is shown in its **Help** tab; it is updated together with the application, so the button guide always matches the installed version. Press **F1** on any dashboard tab to open the matching section.
 
@@ -82,7 +82,7 @@ Launch it with the desktop shortcut **PC Control Center - Local**. Since 1.4.1 i
 
 ### Finding your way around
 
-The **sidebar** on the left opens each page. It shows the everyday pages by default, in three groups: **Overview** (Home), **Your PC** (Storage, Clean up, Projects, Apps, Packages), **Tools** (Scripts, Wi-Fi) and **Help and settings** (Help, Settings). The pages for power users (History, Developer, Dev tools, System and Activity) are hidden until you click **Show advanced pages** at the bottom of the sidebar (or tick the same option in Settings). The choice is remembered. Activity is always reachable from **Show details** in the status bar. Each page shows its title and a one-line explanation at the top, with **Refresh** and **Help (F1)** on the right. **Dark mode** / **Light mode** at the bottom of the sidebar switches the theme. Your choice is remembered.
+The **sidebar** on the left opens each page. It shows the everyday pages by default, in three groups: **Overview** (Home), **Your PC** (Storage, Clean up, Projects, Apps, Packages), **Tools** (Scripts, Wi-Fi, Startup) and **Help and settings** (Help, Settings). The pages for power users (History, Developer, Dev tools, System and Activity) are hidden until you click **Show advanced pages** at the bottom of the sidebar (or tick the same option in Settings). The choice is remembered. Activity is always reachable from **Show details** in the status bar. Each page shows its title and a one-line explanation at the top, with **Refresh** and **Help (F1)** on the right. **Dark mode** / **Light mode** at the bottom of the sidebar switches the theme. Your choice is remembered.
 
 The **status bar** at the bottom shows what is happening. While an operation runs, it shows a moving progress bar, the latest step (for example *Copied 500 of 2000 files*), **Show details** (opens Activity) and **Cancel**. When it finishes, it shows *Done* (green), *Failed* (red) or *Cancelled*. If something fails while you are on another page, a message asks whether to show the details: failures are never silent.
 
@@ -233,11 +233,16 @@ What the list deliberately does not contain: anything that turns off Defender or
 | Saved networks | Every saved network with its security. Open networks that connect automatically, WEP and TKIP are flagged. Passwords are not read |
 | Devices on my network | A ping sweep of your own subnet (never larger than 254 addresses), with MAC address, name and which one is the router. There is no port scanning, and nothing outside your subnet is touched |
 | Start live signal | A graph of your signal strength, updated every 2 seconds, with band, channel, speed and the average, lowest and number of drops over the last 3 minutes. Walk around with a laptop to find weak spots. It samples only while this page is open; click **Stop live signal** to end it |
+| Speed test... | Download (about 25 MB), upload (about 8 MB) and latency against Cloudflare's public speed-test service. It asks first: Cloudflare sees your IP address and it uses data on a metered connection. Shows your Wi-Fi link speed beside the result, because the internet speed is also limited by your provider plan |
 | Location settings | Opens the Windows page you need (see below) |
 
 **Selected saved network:** after *Saved networks*, select a row and use **Show password...** (asks first; the password appears only in a window and is never logged) or **Forget network...** (type the network name to confirm). **Fixes** (Flush DNS, Renew IP, Restart Wi-Fi adapter, Reset network stack, Wi-Fi history report) are the same confirmed scripts as on the Scripts page; some need administrator rights. **Signal history file** opens the CSV of past quality tests.
 
-Windows 11 does not give `netsh` any Wi-Fi information until **Location services** (and *Let desktop apps access your location*) are turned on. If they are off, the page says so instead of showing an empty list. A PC without a Wi-Fi adapter reports that no adapter was found. Windows translates the output of its Wi-Fi commands; the app understands English and Swedish labels and otherwise recognises values by their shape.
+Windows 11 hides the network name, access point and security from `netsh` until **Location services** (and *Let apps access your location* and *Let desktop apps access your location*) are on. While they are off, **Current connection** and **Start live signal** still work from the Wi-Fi API with the basics (signal strength in % and dBm, band, channel, link speed); the page says which details are hidden. Nearby networks and the Saved networks audit need Location. A PC without a Wi-Fi adapter reports that no adapter was found. Windows translates the output of its Wi-Fi commands; the app understands English and Swedish labels and otherwise recognises values by their shape.
+
+### Startup programs
+
+(Sidebar: **Tools, Startup**.) Every program that starts with Windows: your sign-in entries, all-users entries (registry and the Startup folders) and 32-bit entries, with status, publisher and the command. **Turn off selected** and **Turn on selected** work like the Startup tab of Task Manager: they set a flag that tells Windows to skip the entry at sign-in. Nothing is deleted, so **Turn on** always undoes it. A confirmation shows what the entry runs. Entries marked *Needs admin* apply to all users: Windows asks for administrator permission and the result appears in a results window. The list is read when you open the page; **Refresh list** reads it again. Programs that start in other ways (services, scheduled tasks) are not listed here: see Scripts, *Non-Microsoft scheduled tasks* and *Automatic services that are stopped*.
 
 ### Development
 

@@ -782,6 +782,7 @@ $wifiRow1=Panel-Flow; $wifiBar.Controls.Add($wifiRow1)
 [void](Btn $wifiRow1 'Connection quality' { Start-WifiAction 'Quality' 'Connection quality test (read-only, about 30 s)' })
 [void](Btn $wifiRow1 'Saved networks' { Start-WifiAction 'Profiles' 'Saved Wi-Fi networks (read-only)' })
 [void](Btn $wifiRow1 'Devices on my network' { Start-WifiAction 'Devices' 'Devices on my network (read-only)' })
+[void](Btn $wifiRow1 'Speed test...' { if(Ask "Run an internet speed test?`r`n`r`nIt downloads about 25 MB and uploads about 8 MB to speed.cloudflare.com (Cloudflare's public speed-test service, no account). Cloudflare will see your IP address, like any website you visit. On a metered or mobile connection this uses data. Takes up to 40 seconds."){ Start-WifiAction 'Speed' 'Internet speed test (uses the internet, about 40 s)' } })
 [void](Btn $wifiRow1 'Location settings' { Start-Process 'ms-settings:privacy-location' } $false)
 $wifiRow2=Panel-Flow; $wifiBar.Controls.Add($wifiRow2)
 $wifiRow2.Controls.Add((Text-Label 'Selected saved network' 10 $true))
@@ -811,18 +812,20 @@ function Sample-WifiSignal {
     if($script:wifiSampling){ return }
     $script:wifiSampling=$true
     try{
-        $i=@(ConvertFrom-WlanInterfaces (Invoke-Netsh @('wlan','show','interfaces'))) | Select-Object -First 1
-        $up=($null -ne $i -and $i.Ssid)
+        $i=Get-WifiBasicInfo
+        if($null -eq $i){ throw 'NO_WIFI_ADAPTER' }
+        $up=($i.State -eq 'connected')
         $y=$(if($up){[double]$i.Signal}else{0.0})
         Add-SignalSample $script:wifiSamples @{X=(Get-Date);Y=$y} 90
         Set-ChartData $wifiChart @{Series=@(@{Name=$(if($up){"Signal % - $($i.Ssid)"}else{'Signal % (not connected)'});Points=$script:wifiSamples.ToArray()});Unit='Signal %';MinY=0;MaxY=100;TimeFormat='HH:mm:ss'}
         $ys=@($script:wifiSamples.ToArray() | ForEach-Object { [double]$_.Y })
         $avg=($ys | Measure-Object -Average).Average; $min=($ys | Measure-Object -Minimum).Minimum
         $drops=@($ys | Where-Object { $_ -eq 0 }).Count
-        $script:wifiChartTitle.Text=$(if($up){"Live signal: $($i.Signal)% on $($i.Band) channel $($i.Channel), $($i.RxMbps) Mbps   |   last $($ys.Count) samples: average $([math]::Round($avg))%, lowest $([math]::Round($min))%, drops $drops"}else{'Live signal: not connected to Wi-Fi'})
+        $script:wifiChartTitle.Text=$(if($up){"Live signal: $($i.Signal)% ($($i.RssiDbm) dBm) on $($i.Band) channel $($i.Channel), $($i.RxMbps) Mbps   |   last $($ys.Count) samples: average $([math]::Round($avg))%, lowest $([math]::Round($min))%, drops $drops"}else{'Live signal: not connected to Wi-Fi'})
     }catch{
         Set-WifiLive $false
-        $m=$(if($_.Exception.Message -eq 'WLAN_LOCATION'){'Windows blocks Wi-Fi details until Location services are on. Click Location settings, then start again.'}else{$_.Exception.Message})
+        $m=$(if($_.Exception.Message -eq 'NO_WIFI_ADAPTER'){'No Wi-Fi adapter was found on this PC, so there is no signal to graph.'}else{'The live signal could not be read: '+$_.Exception.Message})
+        Alert $m
         $script:wifiChartTitle.Text='Live signal stopped'; Set-Status $m 'warn'
     }finally{ $script:wifiSampling=$false }
 }
@@ -830,6 +833,43 @@ $script:wifiTimer=New-Object Windows.Forms.Timer; $script:wifiTimer.Interval=200
 # Samples only while the Wi-Fi page is showing; switching away pauses (nothing runs in the background).
 $script:wifiTimer.Add_Tick({ try{ if($script:wifiLive -and $tabs.SelectedTab -eq $wifiTab){ Sample-WifiSignal } }catch{} })
 $script:wifiLiveBtn=Btn $wifiRow1 'Start live signal' { Set-WifiLive (-not $script:wifiLive) } $false
+# ---- Startup page: turn programs that start with Windows off or on (reversible, nothing deleted) ----
+. "$engine\StartupManager.ps1"
+$script:startupRows=@(); $script:startupDirty=$true
+$startupTab=Tab-New 'Startup' 'Startup programs' 'Choose which programs start with Windows. Turning one off is reversible; nothing is deleted.' 0xE7E8 'Startup'
+$startupBar=Panel-Flow 'TopDown'; $startupBar.WrapContents=$false
+$startupRow=Panel-Flow; $startupBar.Controls.Add($startupRow)
+[void](Primary (Btn $startupRow 'Refresh list' { Show-Startup } $false))
+[void](Btn $startupRow 'Turn off selected' { Set-SelectedStartup $false })
+[void](Btn $startupRow 'Turn on selected' { Set-SelectedStartup $true })
+[void](Btn $startupRow 'Windows startup settings' { Start-Process 'ms-settings:startupapps' } $false)
+$startupInfo=Text-Label 'Entries for all users need administrator rights to change (one Windows prompt). Turning an entry off only tells Windows to skip it at sign-in, exactly like Task Manager.' 9
+$startupBar.Controls.Add($startupInfo)
+$startupGrid=Grid-New; Tab-Layout $startupTab $startupGrid $startupBar
+function Show-Startup {
+    $script:startupRows=@(Get-StartupEntries)
+    $view=@($script:startupRows | Sort-Object { if($_.Enabled){0}else{1} },{ $_.Name } | ForEach-Object { [pscustomobject]@{Status=$_.Status;Name=$_.Name;Where=$_.Where;Publisher=$_.Publisher;Admin=$(if($_.NeedsAdmin){'Needs admin'}else{''});Command=$_.Command} })
+    Fill-Grid $startupGrid $view @('Status','Name','Where','Publisher','Admin','Command')
+    $on=@($script:startupRows | Where-Object { $_.Enabled }).Count
+    $startupInfo.Text="$on of $($script:startupRows.Count) startup entries are on. Entries for all users need administrator rights to change (one Windows prompt). Turning an entry off only tells Windows to skip it at sign-in, exactly like Task Manager."
+    $script:startupDirty=$false
+}
+function Set-SelectedStartup([bool]$enable){
+    if($startupGrid.SelectedRows.Count -ne 1){ throw 'Select one startup entry first.' }
+    $r=$startupGrid.SelectedRows[0]; $name=[string]$r.Cells['Name'].Value; $where=[string]$r.Cells['Where'].Value
+    $e=@($script:startupRows | Where-Object { $_.Name -ceq $name -and $_.Where -ceq $where }) | Select-Object -First 1
+    if(-not $e){ throw 'That entry is no longer in the list. Click Refresh list.' }
+    if($e.Enabled -eq $enable){ Alert "'$name' is already $(if($enable){'on'}else{'off'})."; return }
+    $verb=$(if($enable){'on'}else{'off'})
+    $msg="Turn $verb '$name'?`r`n`r`nWhere: $($e.Where)`r`nRuns: $($e.Command)`r`n`r`n"+$(if($enable){'It will start with Windows again.'}else{'It will no longer start with Windows. Nothing is deleted; use Turn on to undo.'})
+    if($e.NeedsAdmin){ $msg+="`r`n`r`nThis entry is for all users, so Windows will ask for administrator permission." }
+    if(-not (Ask $msg)){ return }
+    $cmd='& '+(Quote-PS (Join-Path $engine 'Startup-Action.ps1'))+' -Action '+$(if($enable){'Enable'}else{'Disable'})+' -Scope '+$e.Scope+' -Kind '+$e.Kind+' -Name '+(Quote-PS $e.Name)
+    $script:startupDirty=$true
+    if($e.NeedsAdmin){ [void](Start-ElevatedTask "Startup: turn $verb $name" $cmd) }
+    else { Start-Task "Startup: turn $verb $name" $cmd { param($f) Show-Startup } '' $true $true }
+}
+$tabs.Add_SelectedIndexChanged({ try{ if($tabs.SelectedTab -eq $startupTab -and $script:startupDirty){ Show-Startup } }catch{ Set-Status "Startup list: $($_.Exception.Message)" 'warn' } })
 # Help & Documentation: the PC Management Handbook (Docs\Handbook.md).
 $helpTab=Tab-New 'Help' 'Help' 'Your PC Management Handbook: search it, copy commands' 0xE897 'Help'
 $helpSplit=New-Object Windows.Forms.SplitContainer; $helpSplit.Dock='Fill'; $helpSplit.FixedPanel='Panel1'; $helpSplit.Panel1MinSize=240
@@ -2493,7 +2533,7 @@ $timer.Add_Tick({
 })
 $form.Add_FormClosing({param($sender,$eventArgs) if($null -ne $script:task -and -not $script:task.Elevated){$eventArgs.Cancel=$true;Alert 'Something is still running. Wait until it finishes, or click Cancel in the bar at the bottom.'}})
 $form.Add_KeyDown({param($sender,$e) if($e.KeyCode -eq 'F1'){ $e.Handled=$true; try{ Show-ContextHelp }catch{ $status.Text=$_.Exception.Message } } })
-Build-Nav @(@{Section='Overview'},'Home',@{Section='Your PC'},'Storage & reports','Cleanup','Projects','Software','Packages',@{Section='Tools'},'Scripts','Wi-Fi',@{Section='Help and settings'},'Help','Settings',@{Section='Advanced';Advanced=$true},'Audit history','Development','Dev tools','System','Activity')
+Build-Nav @(@{Section='Overview'},'Home',@{Section='Your PC'},'Storage & reports','Cleanup','Projects','Software','Packages',@{Section='Tools'},'Scripts','Wi-Fi','Startup',@{Section='Help and settings'},'Help','Settings',@{Section='Advanced';Advanced=$true},'Audit history','Development','Dev tools','System','Activity')
 Apply-AppTheme
 Set-AdvancedMode ([bool]((Get-PccSettings).ShowAdvanced)) $false
 $tabs.SelectedTab=$homeTab; Update-Nav
@@ -2566,6 +2606,8 @@ if($env:PCC_SMOKE_RESULT){
         try{ $tabs.SelectedTab=$wifiTab; [Windows.Forms.Application]::DoEvents(); Fill-Grid $wifiGrid @([pscustomobject]@{Network='Home';Status='OK';Note='x'}) @('Network','Status','Note'); $wifiGrid.Rows[0].Selected=$true; $lines.Add("WIFI OK rows=$($wifiGrid.Rows.Count) verdict=$($wifiVerdict.Text.Length) chars"); $tabs.SelectedTab=$homeTab }catch{ $lines.Add("WIFI FAIL $($_.Exception.Message)") }
         try{ $tabs.SelectedTab=$wifiTab; [Windows.Forms.Application]::DoEvents(); foreach($n in 1..12){ Add-SignalSample $script:wifiSamples @{X=(Get-Date).AddSeconds($n*2);Y=[double](40+$n*3)} 90 }; Set-ChartData $wifiChart @{Series=@(@{Name='Signal %';Points=$script:wifiSamples.ToArray()});Unit='Signal %';MinY=0;MaxY=100;TimeFormat='HH:mm:ss'}; [Windows.Forms.Application]::DoEvents(); Set-WifiLive $true; $lines.Add("LIVE OK samples=$($script:wifiSamples.Count) live=$($script:wifiLive) title=$($script:wifiChartTitle.Text)"); Set-WifiLive $false; $script:wifiSamples.Clear(); $tabs.SelectedTab=$homeTab }catch{ $lines.Add("LIVE FAIL $($_.Exception.Message)") }
         try{ $tmp=Join-Path $env:TEMP 'pcc-smoke-report.html'; Set-Content -LiteralPath $tmp -Value '<html><body><h1>Smoke</h1></body></html>'; $rp=Get-ReportPath "x`r`nReport: $tmp"; $vt=ConvertTo-ViewText ("a"+[char]0+"b`nc"); $lines.Add("VIEWER OK reportPath=$($rp -eq $tmp) text=[$($vt -replace "`r`n",'|')] none=[$(Get-ReportPath 'Report: C:\nope.html')]"); if($rp -ne $tmp -or $vt -ne "ab`r`nc"){ $lines.Add('VIEWER FAIL') }; $script:smokeHtml=$tmp }catch{ $lines.Add("VIEWER FAIL $($_.Exception.Message)") }
+        try{ $tabs.SelectedTab=$startupTab; [Windows.Forms.Application]::DoEvents(); $lines.Add("STARTUP OK rows=$($startupGrid.Rows.Count) on=$(@($script:startupRows | Where-Object { $_.Enabled }).Count) info=$($startupInfo.Text.Substring(0,30))"); if($startupGrid.Rows.Count -lt 1){ $lines.Add('STARTUP FAIL empty') }; $tabs.SelectedTab=$homeTab }catch{ $lines.Add("STARTUP FAIL $($_.Exception.Message)") }
+        try{ $wb=Get-WifiBasicInfo; $lines.Add("WIFIBASIC OK $(if($wb){"state=$($wb.State) ch=$($wb.Channel) signal=$($wb.Signal) rssi=$($wb.RssiDbm)"}else{'no adapter'})") }catch{ $lines.Add("WIFIBASIC FAIL $($_.Exception.Message)") }
         if($env:PCC_SMOKE_DIALOG_DIR){
             # Test hook: show each dialog, capture it after a moment, close it with Cancel (nothing is changed).
             $script:dlgTimer=New-Object Windows.Forms.Timer; $script:dlgTimer.Interval=700
