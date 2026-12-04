@@ -1580,8 +1580,14 @@ function Refresh-All {
         Refresh-Reports; Refresh-Cleanup; Refresh-Config; Refresh-Projects; Refresh-DevTools
         $script:appsDirty=$true; if($tabs.SelectedTab -eq $softwareTab){ Refresh-Apps }
         Refresh-ExternalInfo
+        Update-CheckCaches
         Refresh-Home
     } finally { $form.Cursor=[Windows.Forms.Cursors]::Default }
+}
+# Refresh re-reads the environment check and dependency map too (about 0.3 s, read-only), so Home never shows an old warning.
+function Update-CheckCaches {
+    try{ $rows=@(Get-EnvCheck); Write-CheckCache 'Environment' $rows; $script:envRows=$rows; $script:envTime=Get-Date }catch{ }
+    try{ $s=Get-PccSettings; $scan=Get-DependencyScanRoots $s $true; $rows=@(Get-ProjectDependencies -ProjectRoots $scan.Roots -DevRoot $s.DevRoot); Write-CheckCache 'Dependencies' $rows @{ ExternalIncluded=$scan.ExternalIncluded }; $script:depRows=$rows; $script:depTime=Get-Date; $script:depExternal=$scan.ExternalIncluded }catch{ }
 }
 function Refresh-ExternalInfo {
     try{ Refresh-ScheduleInfo }catch{ }
