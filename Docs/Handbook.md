@@ -201,6 +201,8 @@ A *Cache* entry is a downloaded copy kept by a package manager. It is not necess
 
 **Projects, Delete project...** removes a whole project (folder, .venv, node_modules, Git history) from this PC. It shows a preview first, including shared tools that stay and Git work that exists only here, then asks you to type the project name. Default is the Recycle Bin (restorable); tick the box for permanent deletion. It refuses while VS Code, a terminal or a server uses the folder. To delete a project that is already archived, use Remove local copy instead (it verifies the archive first).
 
+**Apps, Uninstall:** select a program in the Installed list and click **Uninstall**, or type a winget ID. The confirmation names the program and lists the projects that use it.
+
 **Apps, Used by and Uninstall warning:** the Apps list has a Used by column, and selecting a program shows which projects use it. Uninstall lists the affected projects in its confirmation. The results are remembered between sessions and shown on Home. **Settings or Dev tools, Copy environment brief for AI** copies the real paths and what each project uses, plus your rules, for an AI assistant.
 
 **Projects, What projects depend on** (read-only) shows, for each project, what it needs and what provides it: the Python its .venv was built from (uv-managed, global, or Broken if that Python is gone), Node.js and its package manager, uv, .NET, Java, Rust, Go, Docker, Unity editor, Git. **Who uses what** (Dev tools) reverses it: every dependency with the projects that use it. Use it before uninstalling or upgrading a program. It reads project files only and never runs a tool.

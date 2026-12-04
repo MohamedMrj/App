@@ -1,11 +1,14 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]+$')][string]$Id,[switch]$Apply,[string]$Location,[string]$Version,[ValidateSet('install','uninstall')][string]$Action='install',[switch]$DashboardConfirmed)
+param([ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]+$')][string]$Id,[ValidatePattern('^[^\x00-\x1f"''`$;|&<>]{2,150}$')][string]$Name,[switch]$Apply,[string]$Location,[string]$Version,[ValidateSet('install','uninstall')][string]$Action='install',[switch]$DashboardConfirmed)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\Common.ps1"
 if($Action -eq 'uninstall' -and ($Location -or $Version)){throw 'Location and Version are install-only options.'}
+if(-not $Id -and -not $Name){throw 'Give a package Id, or (uninstall only) the exact name of an installed program.'}
+if($Id -and $Name){throw 'Give either Id or Name, not both.'}
+if($Name -and $Action -ne 'uninstall'){throw 'Name is for uninstalling an installed program only.'}
 $winget=(Get-Command winget.exe -ErrorAction Stop).Source
-$argsList=@($Action,'--id',$Id,'--exact','--source','winget')
+$argsList=if($Name){@('uninstall','--name',$Name,'--exact')}else{@($Action,'--id',$Id,'--exact','--source','winget')}
 if($Location){Assert-ExternalPath $Location}
 if($Location){$argsList+=@('--location',$Location)}
 if($Version){$argsList+=@('--version',$Version)}
@@ -15,7 +18,7 @@ if(-not $DashboardConfirmed -and (Read-Host "Type $Action to confirm") -cne $Act
 $run=New-RunFolder (Join-Path (Get-ManagementRoot) 'Logs\Installations') 'Tracked'
 $beforeApps=@(Get-AppSnapshot); $beforeDrives=@(Get-DriveSnapshot)
 Save-Json $beforeApps (Join-Path $run 'BeforeApps.json'); Save-Json $beforeDrives (Join-Path $run 'BeforeDrives.json')
-Save-Json ([pscustomobject]@{Action=$Action;Id=$Id;RequestedLocation=$Location;RequestedVersion=$Version;Started=(Get-Date).ToString('o')}) (Join-Path $run 'Request.json')
+Save-Json ([pscustomobject]@{Action=$Action;Id=$(if($Id){$Id}else{$Name});RequestedLocation=$Location;RequestedVersion=$Version;Started=(Get-Date).ToString('o')}) (Join-Path $run 'Request.json')
 $exitCode=$null
 if($DashboardConfirmed){$argsList+=@('--disable-interactivity')}
 try{

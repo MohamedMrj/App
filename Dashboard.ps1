@@ -523,7 +523,8 @@ $appInfo=Text-Label '' 9; $appRow.Controls.Add($appInfo)
 $softwareBar.Controls.Add((Text-Label 'Tip: type part of an app name and click Search to find its ID. Installers may ignore the install folder. Nothing is accepted silently: a window may ask you to agree or confirm.' 9))
 $appUses=Text-Label 'Select a program to see which of your projects use it.' 9; $softwareBar.Controls.Add($appUses)
 $softwareGrid=Grid-New; Tab-Layout $softwareTab $softwareGrid $softwareBar
-$softwareGrid.Add_SelectionChanged({ try{ Update-AppUses }catch{} })
+$softwareGrid.Add_SelectionChanged({ try{ if($softwareGrid.SelectedRows.Count -eq 1){ $script:uninstallSource='row' }; Update-AppUses }catch{} })
+$package.Add_TextChanged({ $script:uninstallSource='id' })
 # Packages: everything installed for coding projects (read-only inventory)
 $packagesTab=Tab-New 'Packages' 'Packages' 'Libraries and tools installed for your coding projects on this whole PC. Looking is read-only. Update and Uninstall use the package''s own tool, show a preview and ask first.' 0xE7B8 'Packages'; $pkgBar=Panel-Flow 'TopDown'; $pkgBar.WrapContents=$false
 $pkgRow=Panel-Flow; $pkgBar.Controls.Add($pkgRow)
@@ -1652,7 +1653,22 @@ function Package-Details {
     $id=Get-PackageId
     Start-Task "Package details: $id" ('& winget.exe show --id '+(Quote-PS $id)+' --exact --source winget --disable-interactivity; if($LASTEXITCODE -ne 0){throw "Winget show failed: $LASTEXITCODE"}')
 }
+# Uninstall the program selected in the "Installed on this PC" list (no need to know its winget ID).
+$script:uninstallSource='id'
+function Uninstall-SelectedApp {
+    $c=$softwareGrid.SelectedRows[0].Cells
+    $name=[string]$c['Name'].Value; $ver=[string]$c['Version'].Value; $type=[string]$c['Type'].Value
+    if($type -ne 'Program'){ throw 'Store apps cannot be uninstalled here. Use Windows Settings, Apps.' }
+    if($name -match '^Python \d+\.\d+\.\d+ .+ \(\d+-bit\)$' -and $name -notmatch '^Python \d+\.\d+\.\d+ \(\d+-bit\)$'){ throw "This is only one part of a Python installation. Select the main entry (like 'Python 3.12.10 (64-bit)') to uninstall all of it at once." }
+    if($name -notmatch '^[^\x00-\x1f"''`$;|&<>]{2,150}$'){ throw 'This program name has characters that cannot be passed safely. Uninstall it from Windows Settings, Apps.' }
+    $app=@($script:appCache | Where-Object { [string]$_.Name -eq $name -and [string]$_.Version -eq $ver } | Select-Object -First 1)
+    $depWarn=Get-UninstallDependencyWarning '' $(if($app.Count){$app[0]}else{[pscustomobject]@{Name=$name;Location=[string]$c['Location'].Value}})
+    if(-not (Ask "Uninstall $name $ver ?`r`n`r`n${depWarn}The operation will be tracked. The program's own uninstaller runs through winget; a window or UAC prompt may need your attention. Uninstalling may leave user data behind.")){return}
+    $cmd='& '+(Quote-PS (Join-Path $engine 'Install-Tracked.ps1'))+' -Name '+(Quote-PS $name)+' -Action uninstall -Apply -DashboardConfirmed'
+    Start-Task "uninstall $name" $cmd
+}
 function Package-Action([string]$action) {
+    if($action -eq 'uninstall' -and $script:uninstallSource -eq 'row' -and $softwareGrid.SelectedRows.Count -eq 1){ Uninstall-SelectedApp; return }
     $id=Get-PackageId; $loc=$location.Text.Trim()
     if($action -eq 'uninstall' -and $loc){throw 'Clear the optional installation folder before uninstalling.'}
     if($loc){Assert-ExternalPath $loc}
@@ -1887,11 +1903,11 @@ function Update-AppUses {
     $name=[string]$c['Name'].Value
     $users=@(Get-AppUsers $script:depRows $name ([string]$c['Location'].Value))
     $age=if($script:depTime){ " (checked $(Format-Ago $script:depTime))" }else{''}
-    if($users.Count){ $appUses.Text="$name is used by: "+((@($users | ForEach-Object { "$($_.Project) [$($_.Needs)]" }) | Select-Object -Unique) -join ';  ')+$age }
-    else{ $appUses.Text="No project uses $name as far as the last scan can tell$age." }
+    if($users.Count){ $appUses.Text="$name is used by: "+((@($users | ForEach-Object { "$($_.Project) [$($_.Needs)]" }) | Select-Object -Unique) -join ';  ')+$age+'.  Click Uninstall to remove the selected program.' }
+    else{ $appUses.Text="No project uses $name as far as the last scan can tell$age.  Click Uninstall to remove the selected program." }
 }
 # Text for the uninstall confirmation: which projects would be affected.
-function Get-UninstallDependencyWarning([string]$id) {
+function Get-UninstallDependencyWarning([string]$id,$app=$null) {
     try{
         $form.Cursor=[Windows.Forms.Cursors]::WaitCursor
         if($null -eq $script:appCache){ $script:appCache=@(Get-AppSnapshot | Sort-Object Name) }
@@ -1902,7 +1918,7 @@ function Get-UninstallDependencyWarning([string]$id) {
             Write-CheckCache 'Dependencies' $rows @{ ExternalIncluded=$false }
             $script:depRows=$rows; $script:depTime=Get-Date; $script:depExternal=$false
         }
-        $apps=@(Find-AppsForPackageId $script:appCache $id)
+        $apps=if($app){ @($app) }else{ @(Find-AppsForPackageId $script:appCache $id) }
         if(-not $apps.Count){ return "(This ID could not be matched to an installed program, so project use was not checked.)`r`n`r`n" }
         $users=@(foreach($a in $apps){ Get-AppUsers $script:depRows ([string]$a.Name) ([string]$a.Location) })
         if($users.Count){
@@ -2302,6 +2318,7 @@ if($env:PCC_SMOKE_RESULT){
         try{ Set-DependencyGrid @([pscustomobject]@{Project='p';Needs='Python 3.12 (global install)';Detail='d';ProvidedBy='x';Status='Note'}); $lines.Add("DEPS OK rows=$($devToolsGrid.Rows.Count) cols=$($devToolsGrid.Columns.Count) users=$(@(Get-DependencyUsers $script:depRows).Count)") }catch{ $lines.Add("DEPS FAIL $($_.Exception.Message)") }
         try{ $script:depTime=Get-Date; $script:depRows=@([pscustomobject]@{Project='p';Needs='Node.js';Detail='d';ProvidedBy='C:\Program Files\nodejs\node.exe';Status='OK'}); $w=Get-UninstallDependencyWarning 'OpenJS.NodeJS.LTS'; Update-AppUses; Refresh-Home; $lines.Add("DEPWARN OK len=$($w.Length) first=$(($w -split "`r`n")[0])") }catch{ $lines.Add("DEPWARN FAIL $($_.Exception.Message)") }
         try{ $fp=[pscustomobject]@{Name='X';Path='C:\Development\ActiveProjects\X';TotalBytes=5MB;SourceBytes=1MB;GeneratedBytes=3MB;GitBytes=1MB;FileCount=9;GitState='Clean';ArchiveInfo='none';Keeps=@('Node.js: stays');Warnings=@('w');Blockers=@()}; $ft=Format-DeletePlan $fp; $lines.Add("DELETEPLAN OK len=$($ft.Length) button=$($deleteProjectBtn.Text)") }catch{ $lines.Add("DELETEPLAN FAIL $($_.Exception.Message)") }
+        try{ Fill-Grid $softwareGrid @([pscustomobject]@{Name='Python 3.12.10 Core Interpreter (64-bit)';Version='3.12.10150.0';Location='';Type='Program';UsedBy=''}) @('Name','Version','Location','Type','UsedBy'); $softwareGrid.Rows[0].Selected=$true; $msg=''; try{ Uninstall-SelectedApp }catch{ $msg=$_.Exception.Message }; $lines.Add("UNINSTALLGUARD $(if($msg -like '*only one part*'){'OK'}else{'FAIL: '+$msg}) source=$script:uninstallSource"); Show-Apps }catch{ $lines.Add("UNINSTALLGUARD FAIL $($_.Exception.Message)") }
         try{ Set-EnvCheckGrid @([pscustomobject]@{Status='Warning';Item='x';Detail='y';Fix='z'}); $lines.Add("ENVCHECK OK rows=$($devToolsGrid.Rows.Count) cols=$($devToolsGrid.Columns.Count)") }catch{ $lines.Add("ENVCHECK FAIL $($_.Exception.Message)") }
         try{ Set-DevStorageGrid @([pscustomobject]@{Name='A'; Kind='Cache'; Bytes=5GB; Files=3; Exists=$true; Status='Measured'; Path='C:\x'},[pscustomobject]@{Name='B'; Kind='WSL'; Bytes=0; Files=0; Exists=$false; Status='Not present'; Path='C:\y'}); $lines.Add("DEVSTORAGE OK rows=$($devToolsGrid.Rows.Count) first=$($devToolsGrid.Rows[0].Cells['Name'].Value) size=$($devToolsGrid.Rows[0].Cells['Size'].Value)"); Refresh-DevTools }catch{ $lines.Add("DEVSTORAGE FAIL $($_.Exception.Message)") }
         try{ $script:pkgCache=@([pscustomobject]@{Ecosystem='Python';Name='requests';Version='2.32.0';Scope='Project';Owner='demo';Location='C:\x'},[pscustomobject]@{Ecosystem='Node';Name='@types/node';Version='20.1.0';Scope='Global';Owner='npm global';Location='C:\y'}); $tabs.SelectedTab=$packagesTab; [Windows.Forms.Application]::DoEvents(); Show-Packages; $pkgFilter.Text='req'; $lines.Add("PACKAGES OK rows=$($pkgGrid.Rows.Count) info=$($pkgInfo.Text)"); $pkgFilter.Text=''; $pkgEco.SelectedItem='Node'; $lines.Add("PACKAGES FILTER rows=$($pkgGrid.Rows.Count)"); $pkgEco.SelectedIndex=0; $script:pkgCache=$null }catch{ $lines.Add("PACKAGES FAIL $($_.Exception.Message)") }

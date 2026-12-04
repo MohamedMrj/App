@@ -103,3 +103,25 @@ Describe 'Package update and uninstall (through the owning tool, verified)' {
         $src | Should Not Match 'Remove-Item|\.Delete\(|rmdir|Set-Content|WriteAll|Invoke-Expression|Invoke-RestMethod|Invoke-WebRequest|Start-Process|New-Item'
     }
 }
+
+Describe 'Uninstall an installed program by name (Apps page, selected row)' {
+    $script = Join-Path (Split-Path -Parent $PSScriptRoot) 'Engine\Install-Tracked.ps1'
+    function Run-Tracked([string[]]$ArgList) {
+        $ErrorActionPreference = 'Continue'; $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script @ArgList 2>&1 | Out-String
+        [pscustomobject]@{ Out = $out; Code = $LASTEXITCODE }
+    }
+    $hasWinget = [bool](Get-Command winget.exe -ErrorAction SilentlyContinue)
+    It 'previews the exact winget command for a name and changes nothing' {
+        if (-not $hasWinget) { return }
+        $r = Run-Tracked @('-Name', 'Example Program 1.0 (64-bit)', '-Action', 'uninstall')
+        $r.Out | Should Match 'Proposed operation: winget uninstall --name Example Program 1.0 \(64-bit\) --exact'
+        $r.Out | Should Match 'Preview only'
+    }
+    It 'refuses Name together with Id, neither, an install, or unsafe characters' {
+        if (-not $hasWinget) { return }
+        (Run-Tracked @('-Name', 'X Y', '-Id', 'Git.Git', '-Action', 'uninstall')).Out | Should Match 'either Id or Name'
+        (Run-Tracked @('-Action', 'uninstall')).Out | Should Match 'Give a package Id'
+        (Run-Tracked @('-Name', 'X Y', '-Action', 'install')).Out | Should Match 'uninstalling an installed program only'
+        (Run-Tracked @('-Name', 'Bad; calc', '-Action', 'uninstall')).Out | Should Match 'does not match|ValidatePattern|Cannot validate'
+    }
+}
