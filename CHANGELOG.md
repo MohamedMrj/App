@@ -3,6 +3,7 @@
 ## 1.10.0 - 4 December 2026 (icons on every page)
 
 - **Every button in the app now has an icon.** All standard buttons (Wi-Fi, Startup, Storage, Software, Packages, Cleanup, Projects, Dev tools, System, Settings and more) get a symbol chosen from what they do: refresh, search, folder, trash, password, speed, Wi-Fi and so on. Main actions keep the accent color, delete buttons are red, and the icons follow the light and dark themes. Together with the Scripts cards and the Home tiles, a first-time user can recognise what a button does before reading it.
+- **Card layout on Wi-Fi, Developer tools and System.** Their tools are now cards like on the Scripts page: icon, plain name, one-line explanation and chips (Safe, Changes, Admin, Opens Settings, Opens folder). The Wi-Fi fixes reuse the Scripts cards. Smaller utility buttons (Show password, Forget network, Start live signal, Signal history) stay as icon buttons. The Handbook explains the icons and chips.
 - **Taskbar icon fixed.** The running window now has the app's own icon (and its own taskbar identity) instead of the generic PowerShell icon.
 - Small fixes found along the way: the Light/Dark buttons, *Register connected drive* and *Open archive folder* got fitting icons instead of generic ones.
 

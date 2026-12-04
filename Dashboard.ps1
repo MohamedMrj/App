@@ -128,7 +128,127 @@ function Btn($parent,[string]$text,[scriptblock]$action,[bool]$lock=$true) {
     $b
 }
 # Main action of a toolbar: accent colour.
-function Primary($b){ Set-ButtonRole $b 'primary'; try{ Set-BtnIcon $b }catch{}; $b }
+function Primary($b){ if($b -is [Windows.Forms.Panel]){ $b.Tag.Primary=$true; $b.Invalidate(); return $b }; Set-ButtonRole $b 'primary'; try{ Set-BtnIcon $b }catch{}; $b }
+# ---- Tool cards: icon, plain name, one-line explanation and risk chips ----
+function Draw-Chip($g,[string]$text,[float]$x,[float]$y,[Drawing.Color]$color){
+    $f=New-Object Drawing.Font('Segoe UI Semibold',8)
+    $w=[float]($g.MeasureString($text,$f).Width+4)+10
+    $p=New-RoundedPath (New-Object Drawing.RectangleF($x,$y,$w,19)) 9.5
+    $tb=New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(46,$color)); $g.FillPath($tb,$p); $tb.Dispose(); $p.Dispose()
+    $b=New-Object Drawing.SolidBrush $color; $g.DrawString($text,$f,$b,($x+7),($y+2)); $b.Dispose(); $f.Dispose()
+    [int]$w
+}
+$script:scriptGlyph=@{
+    'sfc'=0xE90F;'dism-scan'=0xE721;'dism-restore'=0xE72C;'chkdsk-scan'=0xEDA2;'dism-analyze'=0xE9F9;'dism-cleanup'=0xE74D;'restore-point'=0xE81C
+    'flush-dns'=0xE774;'restart-explorer'=0xE8EB;'icon-cache'=0xE91E;'store-reset'=0xEBD3;'defender-scan'=0xE83D
+    'optimize-advice'=0xEE92;'power-balanced'=0xE9E9;'power-high'=0xEC4A;'volume-analyze'=0xEDA2;'retrim-ssd'=0xF0B2;'delivery-cache'=0xEBD3;'crash-dumps'=0xE74D;'memory-status'=0xE7F1
+    'disk-smart'=0xE95E;'battery-report'=0xE7F8;'energy-report'=0xE7E8;'crash-history'=0xE7BA;'recent-errors'=0xEBE8;'license'=0xE8D7
+    'sysinfo'=0xE946;'top-processes'=0xE9D9;'startup-items'=0xE7E8;'scheduled-tasks'=0xE916;'services-stopped'=0xE713;'drivers'=0xEA86;'open-ports'=0xEC05;'hosts-proxy'=0xE72E;'winget-upgrades'=0xE896;'apps-export'=0xE8A7
+    'renew-ip'=0xE72C;'restart-wifi'=0xE701;'reset-netstack'=0xE8EB;'wlan-report'=0xE7C3
+}
+$script:scriptGroupInfo=@{
+    'Repair'=@{Title='Repair Windows';Icon=0xE90F;Sub='Fix Windows when it crashes, shows errors or acts strangely. Scan first; repair only if the scan finds a problem. These ask for administrator permission.'}
+    'Everyday fixes'=@{Title='Everyday fixes';Icon=0xE73E;Sub='Quick fixes for common annoyances: a site that will not load, blank icons, a stuck taskbar, Store problems.'}
+    'Optimize'=@{Title='Make it faster and tidier';Icon=0xEC4A;Sub='Start with the advisor: it checks your PC and tells you which of these are worth doing.'}
+    'Health reports'=@{Title='Health reports';Icon=0xE95E;Sub='Find out what is wrong or wearing out: disk, battery, crashes and errors. Reports open right here.'}
+    'Inventory'=@{Title='What is on this PC';Icon=0xE8FD;Sub='See what is installed and running: programs, drivers, startup items, open ports. Information only.'}
+    'Network'=@{Title='Internet and network fixes';Icon=0xE774;Sub='Fix connection problems. More Wi-Fi tools are on the Wi-Fi page.'}
+}
+$script:TilePaint={ param($s,$e)
+    try{
+        $T=$script:T; $tag=$s.Tag; $sc=$tag.Script; $g=$e.Graphics; $g.SmoothingMode='AntiAlias'; $g.TextRenderingHint='ClearTypeGridFit'
+        $w=$s.Width; $h=$s.Height; $on=$s.Enabled
+        $path=New-RoundedPath (New-Object Drawing.RectangleF(0.5,0.5,($w-1.5),($h-1.5))) 10
+        $fill=$(if(-not $on){$T.Bg}elseif($tag.Hover){$T.AccentSoft}else{$T.Surface})
+        $b=New-Object Drawing.SolidBrush $fill; $g.FillPath($b,$path); $b.Dispose()
+        $pen=New-Object Drawing.Pen $(if(($tag.Hover -or $tag.Primary) -and $on){$T.Accent}else{$T.Border}); $g.DrawPath($pen,$path); $pen.Dispose(); $path.Dispose()
+        $col=$(if($sc.Risk -eq 'Changes'){$T.Warn}else{$T.Accent}); $compact=($h -lt 100)
+        if(-not $tag.Badge -or $tag.BadgeTheme -ne $script:ThemeName){ if($tag.Badge){ $tag.Badge.Dispose() }; $tag.Badge=New-BadgeBitmap $tag.Glyph $col 46; $tag.BadgeTheme=$script:ThemeName }
+        $g.DrawImage($tag.Badge,14,$(if($compact){16}else{14}))
+        $ink=$(if($on){$T.Ink}else{$T.Muted})
+        $sf=New-Object Drawing.StringFormat; $sf.Trimming='EllipsisWord'
+        $tf=New-Object Drawing.Font('Segoe UI Semibold',10.5); $tb=New-Object Drawing.SolidBrush $ink
+        $g.DrawString($sc.Name,$tf,$tb,(New-Object Drawing.RectangleF(70,$(if($compact){10}else{11}),($w-82),$(if($compact){22}else{36}))),$sf); $tf.Dispose(); $tb.Dispose()
+        $df=New-Object Drawing.Font('Segoe UI',8.5); $db=New-Object Drawing.SolidBrush $T.Muted
+        $g.DrawString($tag.Short,$df,$db,(New-Object Drawing.RectangleF(70,$(if($compact){34}else{46}),($w-82),$(if($compact){40}else{32}))),$sf); $df.Dispose(); $db.Dispose(); $sf.Dispose()
+        if($compact){ return }
+        $x=14
+        if($tag.Chip){ $x+=(Draw-Chip $g $tag.Chip $x ($h-29) $(if($sc.Risk -eq 'Changes'){$T.Warn}else{$T.Good}))+6 }
+        elseif($sc.Risk -eq 'Changes'){ $x+=(Draw-Chip $g 'Changes' $x ($h-29) $T.Warn)+6 } else { $x+=(Draw-Chip $g 'Safe' $x ($h-29) $T.Good)+6 }
+        if($sc.Admin){ [void](Draw-Chip $g 'Admin' $x ($h-29) $T.Accent) }
+        if($tag.Hover -and $on){ $rf=New-Object Drawing.Font('Segoe UI Semibold',9); $rb=New-Object Drawing.SolidBrush $T.Accent; $sfr=New-Object Drawing.StringFormat; $sfr.Alignment='Far'; $g.DrawString('Run  >',$rf,$rb,(New-Object Drawing.RectangleF(($w-90),($h-29),78,20)),$sfr); $rf.Dispose(); $rb.Dispose() }
+    }catch{}
+}
+function New-ScriptTile($s){
+    $p=New-Object Windows.Forms.Panel; $p.Size=New-Object Drawing.Size(340,118); $p.Margin=New-Object Windows.Forms.Padding(6); $p.Cursor=[Windows.Forms.Cursors]::Hand; $p.TabStop=$true; $p.Name='scripttile'
+    Enable-DoubleBuffer $p
+    $short=($s.Description -split '(?<=\.)\s',2)[0]
+    $p.Tag=@{Script=$s;Glyph=[int]$script:scriptGlyph[$s.Id];Short=$short;Chip=$null;Primary=$false;Hover=$false;Badge=$null;BadgeTheme=''}
+    $p.Add_Paint($script:TilePaint)
+    $p.Add_MouseEnter({ param($c,$e) $c.Tag.Hover=$true; $c.Invalidate() })
+    $p.Add_MouseLeave({ param($c,$e) $c.Tag.Hover=$false; $c.Invalidate() })
+    $p.Add_GotFocus({ param($c,$e) $c.Tag.Hover=$true; $c.Invalidate() })
+    $p.Add_LostFocus({ param($c,$e) $c.Tag.Hover=$false; $c.Invalidate() })
+    $p.Add_EnabledChanged({ param($c,$e) $c.Invalidate() })
+    $p.Add_Click({ param($c,$e) try{ if($c.Enabled){ Start-CatalogScript $c.Tag.Script.Id } }catch{ Alert $_.Exception.Message } })
+    $p.Add_KeyDown({ param($c,$e) if($e.KeyCode -in 'Return','Space'){ $e.Handled=$true; try{ if($c.Enabled){ Start-CatalogScript $c.Tag.Script.Id } }catch{ Alert $_.Exception.Message } } })
+    $script:busyButtons.Add($p)
+    $p
+}
+# Generic action card (same look as the Scripts cards) for pages that used a row of plain buttons.
+$script:CardInfo=@{
+    'Current connection'=@{G=0xE701;S='Signal, speed and channel of the Wi-Fi you are on, in plain words.'}
+    'Nearby networks'=@{G=0xEC05;S='Other Wi-Fi networks around you and which channel is crowded.'}
+    'Connection quality'=@{G=0xE9D9;S='Ping test (about 30 s): is the connection stable or dropping?'}
+    'Saved networks'=@{G=0xE734;S='Wi-Fi networks this PC remembers, with a safety hint for each.'}
+    'Devices on my network'=@{G=0xE7F4;S='Phones, TVs and PCs on your home network.'}
+    'Speed test...'=@{G=0xEC4A;S='Download, upload and delay. Asks first; uses the internet.'}
+    'Location settings'=@{G=0xE81D;S='Open the Windows privacy page for Wi-Fi details.'}
+    'Refresh tools'=@{G=0xE72C;S='Check which developer tools are installed.'}
+    'Clean dev caches'=@{G=0xEA99;S='Preview and remove rebuildable caches. Asks first.';C='Changes'}
+    'Measure dev storage'=@{G=0xEDA2;S='How much space tools, caches and SDKs use.'}
+    'Check environment'=@{G=0xEE92;S='Verify PATH and tool locations are healthy.'}
+    'Project dependencies'=@{G=0xE8FD;S='Find which projects use which packages.'}
+    'Who uses what'=@{G=0xE946;S='Which projects depend on the selected item.'}
+    'Copy environment brief for AI'=@{G=0xE8C8;S='Copy a summary of this PC setup to paste to an AI.'}
+    'uv Python versions'=@{G=0xE943;S='Python versions installed by uv.'}
+    'uv tools'=@{G=0xE90F;S='Command-line tools installed with uv.'}
+    'npm global packages'=@{G=0xE7B8;S='Packages installed globally with npm.'}
+    'npm locations'=@{G=0xE8B7;S='Where npm keeps its cache and global packages.'}
+    'VS Code extensions'=@{G=0xEA86;S='Extensions installed in VS Code.'}
+    'Health check'=@{G=0xE95E;S='Quick overall check of disk, memory and updates.'}
+    'Installed apps'=@{G=0xE71D;S='Open Windows list of installed apps.';C='Opens Settings'}
+    'Storage settings'=@{G=0xEDA2;S='Open Windows Storage Sense settings.';C='Opens Settings'}
+    'Windows Update'=@{G=0xE895;S='Open Windows Update.';C='Opens Settings'}
+    'Startup apps'=@{G=0xE7E8;S='Open the Windows list of startup apps.';C='Opens Settings'}
+    'Preview optimization'=@{G=0xE7B3;S='See what the optimization would do. Nothing changes.';A=$true}
+    'Apply optimization'=@{G=0xE768;S='Run the Windows optimization. Asks for administrator.';R='Changes';A=$true}
+    'Optimization logs'=@{G=0xE81C;S='Open the logs of earlier optimization runs.';C='Opens folder'}
+    'Portable apps folder'=@{G=0xE8B7;S='Folder for apps that need no installation.';C='Opens folder'}
+    'Original baseline inventory'=@{G=0xE8FD;S='The first inventory taken of this PC.';C='Opens folder'}
+    'Dashboard files'=@{G=0xE8B7;S='The folder this app runs from.';C='Opens folder'}
+}
+function Add-ActionCard($parent,[string]$text,[scriptblock]$action,[bool]$lock=$true){
+    $i=@{G=0xE9CE;S='';R='ReadOnly';A=$false;C=$null}; if($script:CardInfo.ContainsKey($text)){ foreach($k in $script:CardInfo[$text].Keys){ $i[$k]=$script:CardInfo[$text][$k] } }
+    $risk=$i.R
+    $compact=($parent.Name -in 'wifirow','devrow')
+    $pseudo=[pscustomobject]@{Name=($text -replace '\.\.\.$','');Risk=$risk;Admin=[bool]$i.A}
+    $p=New-Object Windows.Forms.Panel; $p.Size=$(if($compact){New-Object Drawing.Size(272,76)}else{New-Object Drawing.Size(340,118)})
+    $p.Margin=New-Object Windows.Forms.Padding(6); $p.Cursor=[Windows.Forms.Cursors]::Hand; $p.TabStop=$true; $p.Name='scripttile'
+    Enable-DoubleBuffer $p
+    $p.Tag=@{Script=$pseudo;Glyph=[int]$i.G;Short=$i.S;Chip=$i.C;Action=$action;Primary=$false;Hover=$false;Badge=$null;BadgeTheme=''}
+    $p.Add_Paint($script:TilePaint)
+    $p.Add_MouseEnter({ param($c,$e) $c.Tag.Hover=$true; $c.Invalidate() })
+    $p.Add_MouseLeave({ param($c,$e) $c.Tag.Hover=$false; $c.Invalidate() })
+    $p.Add_GotFocus({ param($c,$e) $c.Tag.Hover=$true; $c.Invalidate() })
+    $p.Add_LostFocus({ param($c,$e) $c.Tag.Hover=$false; $c.Invalidate() })
+    $p.Add_EnabledChanged({ param($c,$e) $c.Invalidate() })
+    $p.Add_Click({ param($c,$e) try{ if($c.Enabled){ & $c.Tag.Action } }catch{ Alert $_.Exception.Message } })
+    $p.Add_KeyDown({ param($c,$e) if($e.KeyCode -in 'Return','Space'){ $e.Handled=$true; try{ if($c.Enabled){ & $c.Tag.Action } }catch{ Alert $_.Exception.Message } } })
+    $parent.Controls.Add($p)
+    if($lock){ $script:busyButtons.Add($p) }
+    $p
+}
 function Box-Input($parent,[int]$width,[string]$text='') {
     $b=New-Object PCC.UiTextBox; $b.Width=$width; $b.Text=$text
     $b.Margin=New-Object Windows.Forms.Padding(5,9,5,4); $parent.Controls.Add($b); $b
@@ -665,19 +785,19 @@ $projChartCard.Tag.Body.Controls.Add($projChart)
 $projSummary.Controls.Add($projStats,0,0); $projSummary.Controls.Add($projChartCard,1,0)
 Add-BelowToolbar $projectsTab $projSummary
 $devToolsTab=Tab-New 'Dev tools' 'Developer tools' 'Installed tools, Python versions, global packages and extensions' 0xEC7A 'Dev tools'; $devToolsBar=Panel-Flow 'TopDown'; $devToolsBar.WrapContents=$false
-$devToolsRow=Panel-Flow; $devToolsBar.Controls.Add($devToolsRow)
-[void](Primary (Btn $devToolsRow 'Refresh tools' { Refresh-DevTools } $false))
-[void](Btn $devToolsRow 'Clean dev caches' { Start-DevCachePreview })
-[void](Btn $devToolsRow 'Measure dev storage' { Start-DevStorageReport })
-[void](Btn $devToolsRow 'Check environment' { Start-EnvCheck })
-[void](Btn $devToolsRow 'Project dependencies' { Start-DependencyScan })
-[void](Btn $devToolsRow 'Who uses what' { Show-DependencyUsers } $false)
-[void](Btn $devToolsRow 'Copy environment brief for AI' { Copy-AiEnvironmentBrief } $false)
-[void](Btn $devToolsRow 'uv Python versions' { Start-Task 'uv Python versions' '& uv python list --only-installed; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' $null '' $false $true })
-[void](Btn $devToolsRow 'uv tools' { Start-Task 'uv tools' '& uv tool list; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' $null '' $false $true })
-[void](Btn $devToolsRow 'npm global packages' { Start-Task 'npm global packages' '& npm.cmd list -g --depth=0; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}' $null '' $false $true })
-[void](Btn $devToolsRow 'npm locations' { Start-Task 'npm locations' '& npm.cmd config get cache; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}; & npm.cmd root -g; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}' $null '' $false $true })
-[void](Btn $devToolsRow 'VS Code extensions' { Start-Task 'VS Code extensions' '& code.cmd --list-extensions --show-versions; if($LASTEXITCODE -ne 0){throw "code failed: $LASTEXITCODE"}' $null '' $false $true })
+$devToolsRow=Panel-Flow; $devToolsRow.Name='devrow'; $devToolsBar.Controls.Add($devToolsRow)
+[void](Primary (Add-ActionCard $devToolsRow 'Refresh tools' { Refresh-DevTools } $false))
+[void](Add-ActionCard $devToolsRow 'Clean dev caches' { Start-DevCachePreview })
+[void](Add-ActionCard $devToolsRow 'Measure dev storage' { Start-DevStorageReport })
+[void](Add-ActionCard $devToolsRow 'Check environment' { Start-EnvCheck })
+[void](Add-ActionCard $devToolsRow 'Project dependencies' { Start-DependencyScan })
+[void](Add-ActionCard $devToolsRow 'Who uses what' { Show-DependencyUsers } $false)
+[void](Add-ActionCard $devToolsRow 'Copy environment brief for AI' { Copy-AiEnvironmentBrief } $false)
+[void](Add-ActionCard $devToolsRow 'uv Python versions' { Start-Task 'uv Python versions' '& uv python list --only-installed; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' $null '' $false $true })
+[void](Add-ActionCard $devToolsRow 'uv tools' { Start-Task 'uv tools' '& uv tool list; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' $null '' $false $true })
+[void](Add-ActionCard $devToolsRow 'npm global packages' { Start-Task 'npm global packages' '& npm.cmd list -g --depth=0; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}' $null '' $false $true })
+[void](Add-ActionCard $devToolsRow 'npm locations' { Start-Task 'npm locations' '& npm.cmd config get cache; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}; & npm.cmd root -g; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}' $null '' $false $true })
+[void](Add-ActionCard $devToolsRow 'VS Code extensions' { Start-Task 'VS Code extensions' '& code.cmd --list-extensions --show-versions; if($LASTEXITCODE -ne 0){throw "code failed: $LASTEXITCODE"}' $null '' $false $true })
 $devToolsBar.Controls.Add((Text-Label 'Tool paths come from this dashboard process. Restart after installs or user environment changes.' 9))
 $devToolsGrid=Grid-New; Tab-Layout $devToolsTab $devToolsGrid $devToolsBar
 # System utilities
@@ -685,22 +805,22 @@ $systemTab=Tab-New 'System' 'System' 'Windows settings, maintenance and optimiza
 $systemBody=Panel-Flow 'TopDown'; $systemBody.AutoSize=$false; $systemBody.WrapContents=$false; $systemBody.AutoScroll=$true
 $systemBody.Controls.Add((Text-Label 'Windows controls' 16 $true))
 $sysRow=Panel-Flow; $systemBody.Controls.Add($sysRow)
-[void](Primary (Btn $sysRow 'Health check' { Start-HealthCheck } $false))
-[void](Btn $sysRow 'Installed apps' { Start-Process 'ms-settings:appsfeatures' } $false)
-[void](Btn $sysRow 'Storage settings' { Start-Process 'ms-settings:storagesense' } $false)
-[void](Btn $sysRow 'Windows Update' { Start-Process 'ms-settings:windowsupdate' } $false)
-[void](Btn $sysRow 'Startup apps' { Start-Process 'ms-settings:startupapps' } $false)
+[void](Primary (Add-ActionCard $sysRow 'Health check' { Start-HealthCheck } $false))
+[void](Add-ActionCard $sysRow 'Installed apps' { Start-Process 'ms-settings:appsfeatures' } $false)
+[void](Add-ActionCard $sysRow 'Storage settings' { Start-Process 'ms-settings:storagesense' } $false)
+[void](Add-ActionCard $sysRow 'Windows Update' { Start-Process 'ms-settings:windowsupdate' } $false)
+[void](Add-ActionCard $sysRow 'Startup apps' { Start-Process 'ms-settings:startupapps' } $false)
 $systemBody.Controls.Add((Text-Label 'Windows optimization (optional; normally leave alone)' 15 $true))
 $optRow=Panel-Flow; $systemBody.Controls.Add($optRow)
-[void](Btn $optRow 'Preview optimization' { Start-Optimize $false })
-[void](Btn $optRow 'Apply optimization' { Start-Optimize $true })
-[void](Btn $optRow 'Optimization logs' { Open-Local (Join-Path $env:LOCALAPPDATA 'WindowsOptimization') } $false)
+[void](Add-ActionCard $optRow 'Preview optimization' { Start-Optimize $false })
+[void](Add-ActionCard $optRow 'Apply optimization' { Start-Optimize $true })
+[void](Add-ActionCard $optRow 'Optimization logs' { Open-Local (Join-Path $env:LOCALAPPDATA 'WindowsOptimization') } $false)
 $systemBody.Controls.Add((Text-Label 'The optimization tool runs with administrator rights (one Windows prompt), shows its result in a window when it finishes, and preserves the existing restore-point safeguard.' 9))
 $systemBody.Controls.Add((Text-Label 'Portable tools and inventory' 15 $true))
 $toolsRow=Panel-Flow; $systemBody.Controls.Add($toolsRow)
-[void](Btn $toolsRow 'Portable apps folder' { Open-Local (Join-Path (Split-Path -Parent (Get-PccSettings).DevRoot) 'Software\Portable') } $false)
-[void](Btn $toolsRow 'Original baseline inventory' { Open-Local (Join-Path $root 'Inventory') } $false)
-[void](Btn $toolsRow 'Dashboard files' { Open-Local $PSScriptRoot } $false)
+[void](Add-ActionCard $toolsRow 'Portable apps folder' { Open-Local (Join-Path (Split-Path -Parent (Get-PccSettings).DevRoot) 'Software\Portable') } $false)
+[void](Add-ActionCard $toolsRow 'Original baseline inventory' { Open-Local (Join-Path $root 'Inventory') } $false)
+[void](Add-ActionCard $toolsRow 'Dashboard files' { Open-Local $PSScriptRoot } $false)
 Tab-Layout $systemTab $systemBody $systemBar
 # ---- Scripts page: one-click tools from the fixed catalog (Engine\Scripts.ps1) ----
 function Get-ScriptHistoryPath { Join-Path (Get-ScriptsLogDir) 'History.csv' }
@@ -753,70 +873,6 @@ $scriptsBar.Controls.Add($scriptsLegend)
 $scriptsBar.Controls.Add((Text-Label 'New here? Try "Optimization advisor", "Disk health and wear" or "Errors from the last 7 days". They only read information and tell you what is worth doing.' 10))
 $scriptsBody=Panel-Flow 'TopDown'; $scriptsBody.AutoSize=$false; $scriptsBody.WrapContents=$false; $scriptsBody.AutoScroll=$true
 $script:scriptGroups=New-Object 'System.Collections.Generic.List[object]'
-# ---- Tool cards: icon, plain name, one-line explanation and risk chips ----
-function Draw-Chip($g,[string]$text,[float]$x,[float]$y,[Drawing.Color]$color){
-    $f=New-Object Drawing.Font('Segoe UI Semibold',8)
-    $w=[float]($g.MeasureString($text,$f).Width+4)+10
-    $p=New-RoundedPath (New-Object Drawing.RectangleF($x,$y,$w,19)) 9.5
-    $tb=New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(46,$color)); $g.FillPath($tb,$p); $tb.Dispose(); $p.Dispose()
-    $b=New-Object Drawing.SolidBrush $color; $g.DrawString($text,$f,$b,($x+7),($y+2)); $b.Dispose(); $f.Dispose()
-    [int]$w
-}
-$script:scriptGlyph=@{
-    'sfc'=0xE90F;'dism-scan'=0xE721;'dism-restore'=0xE72C;'chkdsk-scan'=0xEDA2;'dism-analyze'=0xE9F9;'dism-cleanup'=0xE74D;'restore-point'=0xE81C
-    'flush-dns'=0xE774;'restart-explorer'=0xE8EB;'icon-cache'=0xE91E;'store-reset'=0xEBD3;'defender-scan'=0xE83D
-    'optimize-advice'=0xEE92;'power-balanced'=0xE9E9;'power-high'=0xEC4A;'volume-analyze'=0xEDA2;'retrim-ssd'=0xF0B2;'delivery-cache'=0xEBD3;'crash-dumps'=0xE74D;'memory-status'=0xE7F1
-    'disk-smart'=0xE95E;'battery-report'=0xE7F8;'energy-report'=0xE7E8;'crash-history'=0xE7BA;'recent-errors'=0xEBE8;'license'=0xE8D7
-    'sysinfo'=0xE946;'top-processes'=0xE9D9;'startup-items'=0xE7E8;'scheduled-tasks'=0xE916;'services-stopped'=0xE713;'drivers'=0xEA86;'open-ports'=0xEC05;'hosts-proxy'=0xE72E;'winget-upgrades'=0xE896;'apps-export'=0xE8A7
-    'renew-ip'=0xE72C;'restart-wifi'=0xE701;'reset-netstack'=0xE8EB;'wlan-report'=0xE7C3
-}
-$script:scriptGroupInfo=@{
-    'Repair'=@{Title='Repair Windows';Icon=0xE90F;Sub='Fix Windows when it crashes, shows errors or acts strangely. Scan first; repair only if the scan finds a problem. These ask for administrator permission.'}
-    'Everyday fixes'=@{Title='Everyday fixes';Icon=0xE73E;Sub='Quick fixes for common annoyances: a site that will not load, blank icons, a stuck taskbar, Store problems.'}
-    'Optimize'=@{Title='Make it faster and tidier';Icon=0xEC4A;Sub='Start with the advisor: it checks your PC and tells you which of these are worth doing.'}
-    'Health reports'=@{Title='Health reports';Icon=0xE95E;Sub='Find out what is wrong or wearing out: disk, battery, crashes and errors. Reports open right here.'}
-    'Inventory'=@{Title='What is on this PC';Icon=0xE8FD;Sub='See what is installed and running: programs, drivers, startup items, open ports. Information only.'}
-    'Network'=@{Title='Internet and network fixes';Icon=0xE774;Sub='Fix connection problems. More Wi-Fi tools are on the Wi-Fi page.'}
-}
-$script:TilePaint={ param($s,$e)
-    try{
-        $T=$script:T; $tag=$s.Tag; $sc=$tag.Script; $g=$e.Graphics; $g.SmoothingMode='AntiAlias'; $g.TextRenderingHint='ClearTypeGridFit'
-        $w=$s.Width; $h=$s.Height; $on=$s.Enabled
-        $path=New-RoundedPath (New-Object Drawing.RectangleF(0.5,0.5,($w-1.5),($h-1.5))) 10
-        $fill=$(if(-not $on){$T.Bg}elseif($tag.Hover){$T.AccentSoft}else{$T.Surface})
-        $b=New-Object Drawing.SolidBrush $fill; $g.FillPath($b,$path); $b.Dispose()
-        $pen=New-Object Drawing.Pen $(if($tag.Hover -and $on){$T.Accent}else{$T.Border}); $g.DrawPath($pen,$path); $pen.Dispose(); $path.Dispose()
-        $col=$(if($sc.Risk -eq 'Changes'){$T.Warn}else{$T.Accent})
-        if(-not $tag.Badge -or $tag.BadgeTheme -ne $script:ThemeName){ if($tag.Badge){ $tag.Badge.Dispose() }; $tag.Badge=New-BadgeBitmap $tag.Glyph $col 46; $tag.BadgeTheme=$script:ThemeName }
-        $g.DrawImage($tag.Badge,14,14)
-        $ink=$(if($on){$T.Ink}else{$T.Muted})
-        $sf=New-Object Drawing.StringFormat; $sf.Trimming='EllipsisWord'
-        $tf=New-Object Drawing.Font('Segoe UI Semibold',10.5); $tb=New-Object Drawing.SolidBrush $ink
-        $g.DrawString($sc.Name,$tf,$tb,(New-Object Drawing.RectangleF(70,11,($w-82),36)),$sf); $tf.Dispose(); $tb.Dispose()
-        $df=New-Object Drawing.Font('Segoe UI',8.5); $db=New-Object Drawing.SolidBrush $T.Muted
-        $g.DrawString($tag.Short,$df,$db,(New-Object Drawing.RectangleF(70,46,($w-82),32)),$sf); $df.Dispose(); $db.Dispose(); $sf.Dispose()
-        $x=14
-        if($sc.Risk -eq 'Changes'){ $x+=(Draw-Chip $g 'Changes' $x ($h-29) $T.Warn)+6 } else { $x+=(Draw-Chip $g 'Safe' $x ($h-29) $T.Good)+6 }
-        if($sc.Admin){ [void](Draw-Chip $g 'Admin' $x ($h-29) $T.Accent) }
-        if($tag.Hover -and $on){ $rf=New-Object Drawing.Font('Segoe UI Semibold',9); $rb=New-Object Drawing.SolidBrush $T.Accent; $sfr=New-Object Drawing.StringFormat; $sfr.Alignment='Far'; $g.DrawString('Run  >',$rf,$rb,(New-Object Drawing.RectangleF(($w-90),($h-29),78,20)),$sfr); $rf.Dispose(); $rb.Dispose() }
-    }catch{}
-}
-function New-ScriptTile($s){
-    $p=New-Object Windows.Forms.Panel; $p.Size=New-Object Drawing.Size(340,118); $p.Margin=New-Object Windows.Forms.Padding(6); $p.Cursor=[Windows.Forms.Cursors]::Hand; $p.TabStop=$true; $p.Name='scripttile'
-    Enable-DoubleBuffer $p
-    $short=($s.Description -split '(?<=\.)\s',2)[0]
-    $p.Tag=@{Script=$s;Glyph=[int]$script:scriptGlyph[$s.Id];Short=$short;Hover=$false;Badge=$null;BadgeTheme=''}
-    $p.Add_Paint($script:TilePaint)
-    $p.Add_MouseEnter({ param($c,$e) $c.Tag.Hover=$true; $c.Invalidate() })
-    $p.Add_MouseLeave({ param($c,$e) $c.Tag.Hover=$false; $c.Invalidate() })
-    $p.Add_GotFocus({ param($c,$e) $c.Tag.Hover=$true; $c.Invalidate() })
-    $p.Add_LostFocus({ param($c,$e) $c.Tag.Hover=$false; $c.Invalidate() })
-    $p.Add_EnabledChanged({ param($c,$e) $c.Invalidate() })
-    $p.Add_Click({ param($c,$e) try{ if($c.Enabled){ Start-CatalogScript $c.Tag.Script.Id } }catch{ Alert $_.Exception.Message } })
-    $p.Add_KeyDown({ param($c,$e) if($e.KeyCode -in 'Return','Space'){ $e.Handled=$true; try{ if($c.Enabled){ Start-CatalogScript $c.Tag.Script.Id } }catch{ Alert $_.Exception.Message } } })
-    $script:busyButtons.Add($p)
-    $p
-}
 foreach($g in @('Repair','Everyday fixes','Optimize','Health reports','Inventory','Network')){
     $items=@(Get-ScriptCatalog | Where-Object { $_.Group -eq $g })
     if(-not $items.Count){ continue }
@@ -882,21 +938,21 @@ function Remove-WifiProfile {
 }
 $wifiTab=Tab-New 'Wi-Fi' 'Wi-Fi and network' 'Signal, nearby networks, channel crowding, connection quality, saved networks and fixes' 0xE701 'Wi-Fi'
 $wifiBar=Panel-Flow 'TopDown'; $wifiBar.WrapContents=$false
-$wifiRow1=Panel-Flow; $wifiBar.Controls.Add($wifiRow1)
-[void](Primary (Btn $wifiRow1 'Current connection' { Start-WifiAction 'Current' 'Current Wi-Fi connection (read-only)' }))
-[void](Btn $wifiRow1 'Nearby networks' { Start-WifiAction 'Scan' 'Nearby Wi-Fi networks (read-only)' })
-[void](Btn $wifiRow1 'Connection quality' { Start-WifiAction 'Quality' 'Connection quality test (read-only, about 30 s)' })
-[void](Btn $wifiRow1 'Saved networks' { Start-WifiAction 'Profiles' 'Saved Wi-Fi networks (read-only)' })
-[void](Btn $wifiRow1 'Devices on my network' { Start-WifiAction 'Devices' 'Devices on my network (read-only)' })
-[void](Btn $wifiRow1 'Speed test...' { if(Ask "Run an internet speed test?`r`n`r`nIt downloads about 25 MB and uploads about 8 MB to speed.cloudflare.com (Cloudflare's public speed-test service, no account). Cloudflare will see your IP address, like any website you visit. On a metered or mobile connection this uses data. Takes up to 40 seconds."){ Start-WifiAction 'Speed' 'Internet speed test (uses the internet, about 40 s)' } })
-[void](Btn $wifiRow1 'Location settings' { Start-Process 'ms-settings:privacy-location' } $false)
+$wifiRow1=Panel-Flow; $wifiRow1.Name='wifirow'; $wifiBar.Controls.Add($wifiRow1)
+[void](Primary (Add-ActionCard $wifiRow1 'Current connection' { Start-WifiAction 'Current' 'Current Wi-Fi connection (read-only)' }))
+[void](Add-ActionCard $wifiRow1 'Nearby networks' { Start-WifiAction 'Scan' 'Nearby Wi-Fi networks (read-only)' })
+[void](Add-ActionCard $wifiRow1 'Connection quality' { Start-WifiAction 'Quality' 'Connection quality test (read-only, about 30 s)' })
+[void](Add-ActionCard $wifiRow1 'Saved networks' { Start-WifiAction 'Profiles' 'Saved Wi-Fi networks (read-only)' })
+[void](Add-ActionCard $wifiRow1 'Devices on my network' { Start-WifiAction 'Devices' 'Devices on my network (read-only)' })
+[void](Add-ActionCard $wifiRow1 'Speed test...' { if(Ask "Run an internet speed test?`r`n`r`nIt downloads about 25 MB and uploads about 8 MB to speed.cloudflare.com (Cloudflare's public speed-test service, no account). Cloudflare will see your IP address, like any website you visit. On a metered or mobile connection this uses data. Takes up to 40 seconds."){ Start-WifiAction 'Speed' 'Internet speed test (uses the internet, about 40 s)' } })
+[void](Add-ActionCard $wifiRow1 'Location settings' { Start-Process 'ms-settings:privacy-location' } $false)
 $wifiRow2=Panel-Flow; $wifiBar.Controls.Add($wifiRow2)
 $wifiRow2.Controls.Add((Text-Label 'Selected saved network' 10 $true))
 [void](Btn $wifiRow2 'Show password...' { Show-WifiPassword } $false)
 [void](Btn $wifiRow2 'Forget network...' { Remove-WifiProfile } $false)
 $wifiRow3=Panel-Flow; $wifiBar.Controls.Add($wifiRow3)
 $wifiRow3.Controls.Add((Text-Label 'Fixes' 10 $true))
-foreach($fid in @('flush-dns','renew-ip','restart-wifi','reset-netstack','wlan-report')){ $fs=Get-ScriptById $fid; $fb=Btn $wifiRow3 $fs.Name ([scriptblock]::Create("Start-CatalogScript '$fid'")); $script:scriptTip.SetToolTip($fb,$fs.Description) }
+foreach($fid in @('flush-dns','renew-ip','restart-wifi','reset-netstack','wlan-report')){ $fs=Get-ScriptById $fid; $ft=New-ScriptTile $fs; $ft.Size=New-Object Drawing.Size(272,76); $wifiRow3.Controls.Add($ft) }
 [void](Btn $wifiRow3 'Signal history file' { $p=Get-WifiHistoryPath; if(Test-Path -LiteralPath $p){ Show-ResultViewer 'Wi-Fi signal history' (ConvertTo-ViewText (Get-Content -LiteralPath $p -Raw)) '' '' } else { Alert 'No history yet. Run Connection quality while connected to Wi-Fi; each test adds one line.' } } $false)
 $wifiVerdict=Text-Label 'Click "Current connection" for a plain-language summary. Everything above the Fixes row only reads; fixes ask first.' 11 $true
 $wifiVerdict.MaximumSize=New-Object Drawing.Size(1000,0); $wifiBar.Controls.Add($wifiVerdict)

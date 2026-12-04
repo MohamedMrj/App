@@ -1,4 +1,4 @@
-﻿# PC management handbook
+# PC management handbook
 
 Personal reference • Windows 11 • PC Control Center 1.9.0 • 2 December 2026
 
@@ -87,6 +87,8 @@ The **sidebar** on the left opens each page. It shows the everyday pages by defa
 The **status bar** at the bottom shows what is happening. While an operation runs, it shows a moving progress bar, the latest step (for example *Copied 500 of 2000 files*), **Show details** (opens Activity) and **Cancel**. When it finishes, it shows *Done* (green), *Failed* (red) or *Cancelled*. If something fails while you are on another page, a message asks whether to show the details: failures are never silent.
 
 Buttons in the accent colour are the main action of a page. Red buttons delete something and always ask first.
+
+**Icons and cards.** Every button has an icon that hints at what it does (refresh, search, folder, trash, password, speed, Wi-Fi). Pages with many tools (Scripts, Wi-Fi, Dev tools, System) show them as **cards**: an icon, a plain name, a one-line explanation and small chips. **Safe** means it only reads, **Changes** means it asks first, **Admin** means Windows asks for permission once, and **Opens Settings** or **Opens folder** means it just opens a Windows page or a folder. A card with a blue outline is the page's main action; hover a card (or Tab to it and press Enter) to run it. Cards grey out while another task is running.
 
 ### Home
 
