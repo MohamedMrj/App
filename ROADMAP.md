@@ -13,7 +13,7 @@ The priorities are the owner's. Each item ships with tests, an updated handbook 
 | 7 | Scheduled audits | **Done in 1.6.0** (daily or weekly quick check, retention, low-space warning, notification). Full scans added later in 1.6.0. Next: more thresholds. Original plan: Task Scheduler (no service), quick/full scans, retention, thresholds, notifications |
 | 8 | System & Safety Center | **Started in 1.6.0:** read-only health check. Planned: processes, startup, drivers, update status, disk health, restore points, config backups |
 | — | UI | Planned: left navigation in the order above, dark theme, charts |
-| 9 | Scripts and Wi-Fi | **Done in 1.7.0:** 32-button Scripts page and a Wi-Fi and network page. Next: live signal graph, scheduled scripts, a per-script run log in the UI, an optional speed test (network use, asks first), startup manager with disable/enable |
+| 9 | Scripts and Wi-Fi | **Done in 1.7.0:** 32-button Scripts page and a Wi-Fi and network page. Live signal graph and an Optimize group done in 1.8.0. Next: scheduled scripts, a per-script run log in the UI, an optional speed test (network use, asks first), startup manager with disable/enable |
 
 ## Known technical debt
 

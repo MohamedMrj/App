@@ -518,6 +518,7 @@ function Draw-LineChart($g,[float]$W,[float]$H,$Data) {
         if ($p.Y -lt $minY) { $minY = $p.Y }; if ($p.Y -gt $maxY) { $maxY = $p.Y } } }
     $pad = [Math]::Max(1.0, ($maxY - $minY) * 0.15)
     $minY = [Math]::Max(0, [Math]::Floor($minY - $pad)); $maxY = [Math]::Ceiling($maxY + $pad)
+    if ($null -ne (Opt $Data MinY)) { $minY = [double](Opt $Data MinY) }; if ($null -ne (Opt $Data MaxY)) { $maxY = [double](Opt $Data MaxY) }
     $left = 48; $bottom = 40; $top = 26; $right = 12
     $pw = $W - $left - $right; $ph = $H - $top - $bottom
     if ($pw -lt 20 -or $ph -lt 20) { return }
@@ -533,6 +534,7 @@ function Draw-LineChart($g,[float]$W,[float]$H,$Data) {
     Draw-Text $g ([string](Opt $Data Unit)) 8.5 $script:T.Muted 0 0
     $sameDay = ($minX.Date -eq $maxX.Date)
     $fmt = if ($sameDay) { 'HH:mm' } else { 'd MMM' }
+    if (Opt $Data TimeFormat) { $fmt = [string](Opt $Data TimeFormat) }
     $labels = 4; for ($i = 0; $i -le $labels; $i++) {
         $t = $minX.AddSeconds($span * $i / $labels); $xx = $left + $pw * $i / $labels
         Draw-Text $g $t.ToString($fmt, [Globalization.CultureInfo]::InvariantCulture) 8.5 $script:T.Muted $xx ($top + $ph + 6) 'Center' $false 70

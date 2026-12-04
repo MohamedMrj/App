@@ -172,3 +172,29 @@ Describe 'Network quality maths' {
         foreach ($bad in @('Test-NetConnection', 'TcpClient', 'Remove-Item', 'netsh wlan delete', 'key=clear', 'Set-NetAdapter', 'Disable-NetAdapter')) { $src.IndexOf($bad, [StringComparison]::OrdinalIgnoreCase) | Should Be -1 }
     }
 }
+
+Describe 'Live signal samples and optimize scripts' {
+    . "$engine\Wifi.ps1"
+    . "$engine\Scripts.ps1"
+    It 'keeps only the newest samples' {
+        $l = New-Object 'System.Collections.Generic.List[object]'
+        foreach ($n in 1..10) { Add-SignalSample $l @{ X = (Get-Date); Y = $n } 4 }
+        $l.Count | Should Be 4; $l[0].Y | Should Be 7; $l[3].Y | Should Be 10
+    }
+    It 'has an Optimize group with an advisor that only reads' {
+        $o = @(Get-ScriptCatalog | Where-Object { $_.Group -eq 'Optimize' })
+        $o.Count -ge 6 | Should Be $true
+        (Get-ScriptById 'optimize-advice').Risk | Should Be 'ReadOnly'
+        (Get-ScriptById 'retrim-ssd').Admin | Should Be $true
+    }
+    It 'runs the optimization advisor end to end without changing anything' {
+        $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+        $out = (@(Invoke-CatalogScript 'optimize-advice' 6>&1 | ForEach-Object { [string]$_ }) -join "`n")
+        ($out -match 'Nothing was changed') | Should Be $true
+    }
+    It 'limits crash dump removal to the two known locations' {
+        $src = [IO.File]::ReadAllText("$engine\Scripts.ps1")
+        ($src -match "Minidump") | Should Be $true
+        ($src.IndexOf('Remove-Item -Recurse', [StringComparison]::OrdinalIgnoreCase)) | Should Be -1
+    }
+}

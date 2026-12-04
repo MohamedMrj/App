@@ -725,7 +725,7 @@ $scriptsFilterRow.Controls.Add((Text-Label 'Filter' 11 $true)); $scriptsFilter=B
 $scriptsBar.Controls.Add((Text-Label 'A = needs administrator rights (one Windows prompt).   ! = changes something, asks first.   No mark = only reads.   Hover a button for details and the exact command.' 9))
 $scriptsBody=Panel-Flow 'TopDown'; $scriptsBody.AutoSize=$false; $scriptsBody.WrapContents=$false; $scriptsBody.AutoScroll=$true
 $script:scriptGroups=New-Object 'System.Collections.Generic.List[object]'
-foreach($g in @('Repair','Everyday fixes','Health reports','Inventory','Network')){
+foreach($g in @('Repair','Everyday fixes','Optimize','Health reports','Inventory','Network')){
     $items=@(Get-ScriptCatalog | Where-Object { $_.Group -eq $g })
     if(-not $items.Count){ continue }
     $title=switch($g){'Repair'{'Repair Windows'}'Inventory'{'Inventory and analysis'}'Network'{'Network fixes (also on the Wi-Fi page)'}default{$g}}
@@ -805,6 +805,42 @@ foreach($fid in @('flush-dns','renew-ip','restart-wifi','reset-netstack','wlan-r
 $wifiVerdict=Text-Label 'Click "Current connection" for a plain-language summary. Everything above the Fixes row only reads; fixes ask first.' 11 $true
 $wifiVerdict.MaximumSize=New-Object Drawing.Size(1000,0); $wifiBar.Controls.Add($wifiVerdict)
 $wifiGrid=Grid-New; Tab-Layout $wifiTab $wifiGrid $wifiBar
+# ---- Live signal graph (polls netsh every 2 s while the Wi-Fi page is open) ----
+$script:wifiSamples=New-Object 'System.Collections.Generic.List[object]'
+$script:wifiLive=$false; $script:wifiSampling=$false; $script:wifiLiveBtn=$null
+$wifiChart=New-Chart { param($g,$w,$h,$data) if($data){ Draw-LineChart $g $w $h $data } }
+$wifiChartCard=New-Card 'Live signal'; $wifiChartCard.Height=250
+$wifiChartCard.Tag.Body.Controls.Add($wifiChart); $script:wifiChartTitle=@($wifiChartCard.Controls | Where-Object { $_.Name -eq 'cardtitle' })[0]; $script:wifiChartTitle.AutoEllipsis=$true
+Set-ChartData $wifiChart @{Series=@();Unit='Signal %';MinY=0;MaxY=100;TimeFormat='HH:mm:ss';Empty='Click "Start live signal" to watch your signal strength change as you move around.'}
+Add-BelowToolbar $wifiTab $wifiChartCard
+function Set-WifiLive([bool]$on){
+    $script:wifiLive=$on
+    if($script:wifiLiveBtn){ $script:wifiLiveBtn.Text=$(if($on){'Stop live signal'}else{'Start live signal'}) }
+    if($on){ $script:wifiTimer.Start(); Sample-WifiSignal } else { $script:wifiTimer.Stop() }
+}
+function Sample-WifiSignal {
+    if($script:wifiSampling){ return }
+    $script:wifiSampling=$true
+    try{
+        $i=@(ConvertFrom-WlanInterfaces (Invoke-Netsh @('wlan','show','interfaces'))) | Select-Object -First 1
+        $up=($null -ne $i -and $i.Ssid)
+        $y=$(if($up){[double]$i.Signal}else{0.0})
+        Add-SignalSample $script:wifiSamples @{X=(Get-Date);Y=$y} 90
+        Set-ChartData $wifiChart @{Series=@(@{Name=$(if($up){"Signal % - $($i.Ssid)"}else{'Signal % (not connected)'});Points=$script:wifiSamples.ToArray()});Unit='Signal %';MinY=0;MaxY=100;TimeFormat='HH:mm:ss'}
+        $ys=@($script:wifiSamples.ToArray() | ForEach-Object { [double]$_.Y })
+        $avg=($ys | Measure-Object -Average).Average; $min=($ys | Measure-Object -Minimum).Minimum
+        $drops=@($ys | Where-Object { $_ -eq 0 }).Count
+        $script:wifiChartTitle.Text=$(if($up){"Live signal: $($i.Signal)% on $($i.Band) channel $($i.Channel), $($i.RxMbps) Mbps   |   last $($ys.Count) samples: average $([math]::Round($avg))%, lowest $([math]::Round($min))%, drops $drops"}else{'Live signal: not connected to Wi-Fi'})
+    }catch{
+        Set-WifiLive $false
+        $m=$(if($_.Exception.Message -eq 'WLAN_LOCATION'){'Windows blocks Wi-Fi details until Location services are on. Click Location settings, then start again.'}else{$_.Exception.Message})
+        $script:wifiChartTitle.Text='Live signal stopped'; Set-Status $m 'warn'
+    }finally{ $script:wifiSampling=$false }
+}
+$script:wifiTimer=New-Object Windows.Forms.Timer; $script:wifiTimer.Interval=2000
+# Samples only while the Wi-Fi page is showing; switching away pauses (nothing runs in the background).
+$script:wifiTimer.Add_Tick({ try{ if($script:wifiLive -and $tabs.SelectedTab -eq $wifiTab){ Sample-WifiSignal } }catch{} })
+$script:wifiLiveBtn=Btn $wifiRow1 'Start live signal' { Set-WifiLive (-not $script:wifiLive) } $false
 # Help & Documentation: the PC Management Handbook (Docs\Handbook.md).
 $helpTab=Tab-New 'Help' 'Help' 'Your PC Management Handbook: search it, copy commands' 0xE897 'Help'
 $helpSplit=New-Object Windows.Forms.SplitContainer; $helpSplit.Dock='Fill'; $helpSplit.FixedPanel='Panel1'; $helpSplit.Panel1MinSize=240
@@ -2471,6 +2507,7 @@ if($env:PCC_SMOKE_RESULT){
         try{ $script:pkgCache=@([pscustomobject]@{Ecosystem='Python';Name='requests';Version='2.32.0';Scope='Project';Owner='demo';Location='C:\x'},[pscustomobject]@{Ecosystem='Node';Name='@types/node';Version='20.1.0';Scope='Global';Owner='npm global';Location='C:\y'}); $tabs.SelectedTab=$packagesTab; [Windows.Forms.Application]::DoEvents(); Show-Packages; $pkgFilter.Text='req'; $lines.Add("PACKAGES OK rows=$($pkgGrid.Rows.Count) info=$($pkgInfo.Text)"); $pkgFilter.Text=''; $pkgEco.SelectedItem='Node'; $lines.Add("PACKAGES FILTER rows=$($pkgGrid.Rows.Count)"); $pkgEco.SelectedIndex=0; $script:pkgCache=$null }catch{ $lines.Add("PACKAGES FAIL $($_.Exception.Message)") }
         try{ $tabs.SelectedTab=$scriptsTab; [Windows.Forms.Application]::DoEvents(); $all=$script:scriptItems.Count; $scriptsFilter.Text='dns'; $vis=@($script:scriptItems.ToArray() | Where-Object { $_.Button.Visible }).Count; $scriptsFilter.Text=''; $back=@($script:scriptItems.ToArray() | Where-Object { $_.Button.Visible }).Count; $lines.Add("SCRIPTS OK buttons=$all filtered=$vis restored=$back"); if($all -lt 20 -or $vis -lt 1 -or $back -ne $all){ $lines.Add('SCRIPTS FAIL button counts') } }catch{ $lines.Add("SCRIPTS FAIL $($_.Exception.Message)") }
         try{ $tabs.SelectedTab=$wifiTab; [Windows.Forms.Application]::DoEvents(); Fill-Grid $wifiGrid @([pscustomobject]@{Network='Home';Status='OK';Note='x'}) @('Network','Status','Note'); $wifiGrid.Rows[0].Selected=$true; $lines.Add("WIFI OK rows=$($wifiGrid.Rows.Count) verdict=$($wifiVerdict.Text.Length) chars"); $tabs.SelectedTab=$homeTab }catch{ $lines.Add("WIFI FAIL $($_.Exception.Message)") }
+        try{ $tabs.SelectedTab=$wifiTab; [Windows.Forms.Application]::DoEvents(); foreach($n in 1..12){ Add-SignalSample $script:wifiSamples @{X=(Get-Date).AddSeconds($n*2);Y=[double](40+$n*3)} 90 }; Set-ChartData $wifiChart @{Series=@(@{Name='Signal %';Points=$script:wifiSamples.ToArray()});Unit='Signal %';MinY=0;MaxY=100;TimeFormat='HH:mm:ss'}; [Windows.Forms.Application]::DoEvents(); Set-WifiLive $true; $lines.Add("LIVE OK samples=$($script:wifiSamples.Count) live=$($script:wifiLive) title=$($script:wifiChartTitle.Text)"); Set-WifiLive $false; $script:wifiSamples.Clear(); $tabs.SelectedTab=$homeTab }catch{ $lines.Add("LIVE FAIL $($_.Exception.Message)") }
         if($env:PCC_SMOKE_DIALOG_DIR){
             # Test hook: show each dialog, capture it after a moment, close it with Cancel (nothing is changed).
             $script:dlgTimer=New-Object Windows.Forms.Timer; $script:dlgTimer.Interval=700

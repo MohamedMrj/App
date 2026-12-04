@@ -170,6 +170,68 @@ function Get-ScriptCatalog {
         $a | Export-Csv -LiteralPath $o -NoTypeInformation -Encoding UTF8
         Write-Host ("{0} programs written to {1}" -f $a.Count, $o) }))
 
+    # ---- Optimize (safe, supported commands; no registry edits, no service changes) ----
+    $c.Add((New-ScriptItem 'optimize-advice' 'Optimize' 'Optimization advisor' 'ReadOnly' $false 'Checks power plan, free space, uptime, pending restart, SSD TRIM, startup load, memory, hibernation file and page file, then lists what is worth doing and which button does it. Changes nothing.' 'powercfg, fsutil, CIM (read only)' {
+        $tips = 0
+        $say = { param($ok, $text) Write-Host ('[{0}] {1}' -f $(if ($ok) { 'OK ' } else { 'TIP' }), $text); if (-not $ok) { $script:adviceTips++ } }
+        $script:adviceTips = 0
+        $plan = (& powercfg.exe /getactivescheme 2>&1 | Out-String)
+        $g = [regex]::Match($plan, '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}').Value.ToLowerInvariant()
+        if ($g -eq 'a1841308-3541-4fab-bc81-f71556f20b4a') { & $say $false 'Power plan is Power saver, which slows the CPU. Use "Power plan: Balanced" (or High performance) in this group.' }
+        elseif ($g) { & $say $true ('Power plan: ' + ($plan -replace '^.*\((.*)\).*$', '$1').Trim()) }
+        $v = Get-Volume -DriveLetter C -ErrorAction SilentlyContinue
+        if ($v) { $pct = 100.0 * $v.SizeRemaining / $v.Size; & $say ($pct -ge 15) ('C: has {0:N0}% ({1:N0} GB) free.{2}' -f $pct, ($v.SizeRemaining / 1GB), $(if ($pct -lt 15) { ' Low free space slows Windows and SSD writes: use Clean up and "Clean up component store".' } else { '' })) }
+        $os = Get-CimInstance Win32_OperatingSystem
+        $days = ((Get-Date) - $os.LastBootUpTime).TotalDays
+        & $say ($days -lt 14) ('Last full restart {0:N0} day(s) ago.{1}' -f $days, $(if ($days -ge 14) { ' Restart to clear memory leaks and finish updates (Fast Startup can hide this: use Restart, not Shut down).' } else { '' }))
+        $pend = $false
+        foreach ($k in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')) { if (Test-Path -LiteralPath $k) { $pend = $true } }
+        & $say (-not $pend) $(if ($pend) { 'A restart is pending to finish an update.' } else { 'No restart pending.' })
+        try {
+            $fs = (& fsutil.exe behavior query DisableDeleteNotify 2>&1 | Out-String)
+            $m = [regex]::Match($fs, 'DisableDeleteNotify\s*=\s*(\d)')
+            if ($m.Success) { & $say ($m.Groups[1].Value -eq '0') $(if ($m.Groups[1].Value -eq '0') { 'SSD TRIM is enabled.' } else { 'SSD TRIM looks disabled (check "fsutil behavior query DisableDeleteNotify").' }) }
+        } catch {}
+        $st = @(Get-CimInstance Win32_StartupCommand -ErrorAction SilentlyContinue).Count
+        & $say ($st -le 15) ('{0} program(s) start with Windows.{1}' -f $st, $(if ($st -gt 15) { ' Review them with "Startup programs" and Settings, Apps, Startup.' } else { '' }))
+        $freePct = 100.0 * $os.FreePhysicalMemory / $os.TotalVisibleMemorySize
+        & $say ($freePct -ge 15) ('Memory: {0:N1} GB of {1:N1} GB free ({2:N0}%).{3}' -f ($os.FreePhysicalMemory / 1MB), ($os.TotalVisibleMemorySize / 1MB), $freePct, $(if ($freePct -lt 15) { ' Close big programs; see "Top processes".' } else { '' }))
+        $hib = Get-Item -LiteralPath 'C:\hiberfil.sys' -Force -ErrorAction SilentlyContinue
+        if ($hib) { & $say ($hib.Length -lt 8GB) ('Hibernation file is {0:N1} GB. (Optional: "powercfg /hibernate off" in an administrator terminal frees it but disables hibernate and Fast Startup.)' -f ($hib.Length / 1GB)) }
+        $pf = @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue)
+        if ($pf.Count) { & $say $true ('Page file: {0} MB in use of {1} MB (system managed is best; leave it).' -f ($pf | Measure-Object CurrentUsage -Sum).Sum, ($pf | Measure-Object AllocatedBaseSize -Sum).Sum) }
+        Write-Host ''
+        Write-Host ('{0} suggestion(s). Nothing was changed.' -f $script:adviceTips) }))
+    $c.Add((New-ScriptItem 'power-balanced' 'Optimize' 'Power plan: Balanced' 'Changes' $false 'Switches the active power plan to Balanced (the Windows default). Undo by choosing another plan in Settings, System, Power.' 'powercfg /setactive SCHEME_BALANCED' {
+        Invoke-Native 'powercfg.exe' @('/setactive', 'SCHEME_BALANCED'); Invoke-Native 'powercfg.exe' @('/getactivescheme') }))
+    $c.Add((New-ScriptItem 'power-high' 'Optimize' 'Power plan: High performance' 'Changes' $false 'Switches to High performance if this PC has that plan: faster response, more power and heat. Undo with "Power plan: Balanced". Some laptops only offer Balanced.' 'powercfg /setactive SCHEME_MIN' {
+        & powercfg.exe /setactive SCHEME_MIN 2>&1 | ForEach-Object { Write-Host ([string]$_) }
+        if ($LASTEXITCODE -ne 0) { throw 'This PC has no High performance plan (modern laptops often hide it). Use Balanced.' }
+        Invoke-Native 'powercfg.exe' @('/getactivescheme') }))
+    $c.Add((New-ScriptItem 'volume-analyze' 'Optimize' 'Analyze drive C: (fragmentation / TRIM)' 'ReadOnly' $true 'Reports whether C: would benefit from optimization. Analyze only.' 'Optimize-Volume -DriveLetter C -Analyze -Verbose' {
+        Optimize-Volume -DriveLetter C -Analyze -Verbose 4>&1 | ForEach-Object { Write-Host ([string]$_) } }))
+    $c.Add((New-ScriptItem 'retrim-ssd' 'Optimize' 'Re-TRIM SSD (C:)' 'Changes' $true 'Tells the SSD which blocks are free (Windows does this weekly anyway). Safe; takes seconds. Only for SSDs.' 'Optimize-Volume -DriveLetter C -ReTrim -Verbose' {
+        $pd = @(Get-PhysicalDisk | Where-Object { $_.MediaType -eq 'SSD' })
+        if (-not $pd.Count) { throw 'No SSD found; re-trim is only for SSDs.' }
+        Optimize-Volume -DriveLetter C -ReTrim -Verbose 4>&1 | ForEach-Object { Write-Host ([string]$_) } }))
+    $c.Add((New-ScriptItem 'delivery-cache' 'Optimize' 'Clear Delivery Optimization cache' 'Changes' $true 'Deletes the cached Windows and Store update files that Windows keeps to share with other PCs. They download again if needed. Uses the supported Windows command; does not change update settings.' 'Delete-DeliveryOptimizationCache -Force' {
+        $before = 0; try { $before = (Get-DeliveryOptimizationStatus -ErrorAction Stop | Measure-Object FileSize -Sum).Sum } catch {}
+        Delete-DeliveryOptimizationCache -Force -ErrorAction Stop
+        Write-Host ('Cache cleared (was about {0:N0} MB of tracked files).' -f ([double]$before / 1MB)) }))
+    $c.Add((New-ScriptItem 'crash-dumps' 'Optimize' 'Remove old crash dumps' 'Changes' $true 'Deletes only MEMORY.DMP and the *.dmp files in C:\Windows\Minidump (blue-screen dumps, often hundreds of MB). Keep them if you are still diagnosing a crash. Sizes are printed first.' 'del C:\Windows\MEMORY.DMP, C:\Windows\Minidump\*.dmp' {
+        $files = @()
+        $m = Join-Path $env:windir 'MEMORY.DMP'; if (Test-Path -LiteralPath $m) { $files += Get-Item -LiteralPath $m -Force }
+        $d = Join-Path $env:windir 'Minidump'; if (Test-Path -LiteralPath $d) { $files += @(Get-ChildItem -LiteralPath $d -Filter '*.dmp' -File -Force) }
+        if (-not $files.Count) { Write-Host 'No crash dumps found.'; return }
+        $files | ForEach-Object { Write-Host ('{0,10:N1} MB  {1}' -f ($_.Length / 1MB), $_.FullName) }
+        $freed = 0; foreach ($f in $files) { try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; $freed += $f.Length } catch { Write-Host ('Skipped (in use): ' + $f.FullName) } }
+        Write-Host ('Freed {0:N1} MB.' -f ($freed / 1MB)) }))
+    $c.Add((New-ScriptItem 'memory-status' 'Optimize' 'Memory and page file status' 'ReadOnly' $false 'RAM total/free, commit charge, page file use and the 10 biggest memory users.' 'Get-CimInstance Win32_OperatingSystem, Get-Process' {
+        $os = Get-CimInstance Win32_OperatingSystem
+        Write-Host ('RAM: {0:N1} GB total, {1:N1} GB free' -f ($os.TotalVisibleMemorySize / 1MB), ($os.FreePhysicalMemory / 1MB))
+        Write-Host ('Virtual memory: {0:N1} GB total, {1:N1} GB free' -f ($os.TotalVirtualMemorySize / 1MB), ($os.FreeVirtualMemory / 1MB))
+        Show-Table (Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 10 | ForEach-Object { [pscustomobject]@{ Name = $_.ProcessName; MemoryMB = [math]::Round($_.WorkingSet64 / 1MB); Id = $_.Id } }) }))
+
     # ---- Network fixes (used by the Wi-Fi page) ---------------------------------
     $c.Add((New-ScriptItem 'renew-ip' 'Network' 'Renew IP address' 'Changes' $true 'Releases and renews the IP address from the router. Connection drops for a few seconds.' 'ipconfig /release; ipconfig /renew' {
         Invoke-Native 'ipconfig.exe' @('/release'); Invoke-Native 'ipconfig.exe' @('/renew') }))

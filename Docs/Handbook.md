@@ -1,6 +1,6 @@
 ﻿# PC management handbook
 
-Personal reference • Windows 11 • PC Control Center 1.7.0 • 2 December 2026
+Personal reference • Windows 11 • PC Control Center 1.8.0 • 2 December 2026
 
 Your setup is intended to make storage predictable, not to eliminate every Windows-managed file. Use this handbook whenever installing an application, creating a project, reclaiming space, or checking where files went. Keep it on C: so it is available without the external drive. This handbook ships with PC Control Center (`App\Docs\Handbook.md`) and is shown in its **Help** tab; it is updated together with the application, so the button guide always matches the installed version. Press **F1** on any dashboard tab to open the matching section.
 
@@ -213,6 +213,7 @@ Normal scripts run in the background like every other task: the output appears i
 | Group | Buttons |
 |---|---|
 | Repair Windows (`A`) | Check system files (SFC), Scan Windows image (DISM), Repair Windows image (DISM), Scan disk C: (online), Analyze component store size, Clean up component store, Create restore point |
+| Optimize | Optimization advisor (read-only: lists what is worth doing and which button does it), Power plan: Balanced, Power plan: High performance, Analyze drive C:, Re-TRIM SSD (A), Clear Delivery Optimization cache (A), Remove old crash dumps (A, only MEMORY.DMP and Minidump\*.dmp), Memory and page file status |
 | Everyday fixes | Flush DNS cache, Restart Explorer, Rebuild icon and thumbnail cache, Reset Microsoft Store cache, Update virus definitions + quick scan |
 | Health reports | Disk health and wear, Battery report, Energy and sleep diagnostics (`A`), Crash and blue-screen history, Errors from the last 7 days, Windows activation status |
 | Inventory and analysis | Full system information, Top processes, Startup programs, Non-Microsoft scheduled tasks, Automatic services that are stopped, Drivers, Listening ports and their programs, Hosts file and proxy check, Programs with updates (winget; lists only), Export installed programs to CSV |
@@ -231,6 +232,7 @@ What the list deliberately does not contain: anything that turns off Defender or
 | Connection quality | 30 pings to your router and to 1.1.1.1 (delay, jitter, loss) and three DNS lookups. If the router is fine but the internet is not, the verdict says the problem is beyond your Wi-Fi. Each test adds one line to the signal history file |
 | Saved networks | Every saved network with its security. Open networks that connect automatically, WEP and TKIP are flagged. Passwords are not read |
 | Devices on my network | A ping sweep of your own subnet (never larger than 254 addresses), with MAC address, name and which one is the router. There is no port scanning, and nothing outside your subnet is touched |
+| Start live signal | A graph of your signal strength, updated every 2 seconds, with band, channel, speed and the average, lowest and number of drops over the last 3 minutes. Walk around with a laptop to find weak spots. It samples only while this page is open; click **Stop live signal** to end it |
 | Location settings | Opens the Windows page you need (see below) |
 
 **Selected saved network:** after *Saved networks*, select a row and use **Show password...** (asks first; the password appears only in a window and is never logged) or **Forget network...** (type the network name to confirm). **Fixes** (Flush DNS, Renew IP, Restart Wi-Fi adapter, Reset network stack, Wi-Fi history report) are the same confirmed scripts as on the Scripts page; some need administrator rights. **Signal history file** opens the CSV of past quality tests.

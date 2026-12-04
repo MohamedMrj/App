@@ -208,3 +208,9 @@ function Add-WifiHistory($Iface, $Quality) {
     $row = '{0},"{1}",{2},{3},{4},{5},{6}' -f (Get-Date).ToString('s'), ($Iface.Ssid -replace '"', ''), $Iface.Band, $Iface.Channel, $Iface.Signal, $Quality.AvgMs, $Quality.LossPct
     Add-Content -LiteralPath $p -Value $row -Encoding UTF8
 }
+
+# Live signal monitor: keep the newest $Max samples (oldest dropped). Sample = @{X=[datetime]; Y=[double]}.
+function Add-SignalSample($List, $Sample, [int]$Max = 90) {
+    $List.Add($Sample)
+    while ($List.Count -gt $Max) { $List.RemoveAt(0) }
+}
