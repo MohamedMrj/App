@@ -49,6 +49,41 @@ function New-GlyphBitmap([int]$Code,[Drawing.Color]$Color,[int]$Size=18) {
     $bmp
 }
 
+# Icon on a soft tinted rounded badge (KPI tiles, status banner).
+function New-BadgeBitmap([int]$Code,[Drawing.Color]$Color,[int]$Size=40,[bool]$Round=$false) {
+    $bmp = New-Object Drawing.Bitmap $Size, $Size
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    try {
+        $g.SmoothingMode = 'AntiAlias'
+        $tint = [Drawing.Color]::FromArgb($(if ($script:ThemeName -eq 'Dark') { 46 } else { 30 }), $Color)
+        $br = New-Object Drawing.SolidBrush $tint
+        if ($Round) { $g.FillEllipse($br, 0, 0, ($Size - 1), ($Size - 1)) }
+        else { $p = New-RoundedPath (New-Object Drawing.RectangleF(0, 0, ($Size - 1), ($Size - 1))) ($Size * 0.28); $g.FillPath($br, $p); $p.Dispose() }
+        $br.Dispose()
+        $glyphSize = [int]($Size * 0.5)
+        $glyph = New-GlyphBitmap $Code $Color $glyphSize
+        $g.DrawImage($glyph, [int](($Size - $glyph.Width) / 2), [int](($Size - $glyph.Height) / 2))
+        $glyph.Dispose()
+    } finally { $g.Dispose() }
+    $bmp
+}
+
+# Match the window caption to the theme (Windows 11 DWM; silently ignored elsewhere).
+function Set-TitleBarTheme($Form) {
+    try {
+        if (-not ('PccDwm' -as [type])) {
+            Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class PccDwm { [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size); }'
+        }
+        $h = $Form.Handle
+        $dark = if ($script:ThemeName -eq 'Dark') { 1 } else { 0 }
+        [void][PccDwm]::DwmSetWindowAttribute($h, 20, [ref]$dark, 4)
+        $bgc = $script:T.Bg; $cap = $bgc.R + ($bgc.G * 256) + ($bgc.B * 65536)
+        [void][PccDwm]::DwmSetWindowAttribute($h, 35, [ref]$cap, 4)
+        $ink = $script:T.Ink; $txt = $ink.R + ($ink.G * 256) + ($ink.B * 65536)
+        [void][PccDwm]::DwmSetWindowAttribute($h, 36, [ref]$txt, 4)
+    } catch { }
+}
+
 # Optional field of a hashtable or object. Under StrictMode, reading a missing
 # hashtable key or property as $x.Name throws, so chart data uses this.
 function Opt($Obj,[string]$Key) {
@@ -93,6 +128,12 @@ function New-Card([string]$Title='',[string]$Subtitle='') {
             $path = New-RoundedPath $r 10
             $pen = New-Object Drawing.Pen $script:T.Border
             $e.Graphics.DrawPath($pen, $path); $pen.Dispose(); $path.Dispose()
+            # Optional status stripe on the left edge (Tag.Accent = colour).
+            $accent = Opt $s.Tag 'Accent'
+            if ($accent) {
+                $bar = New-RoundedPath (New-Object Drawing.RectangleF(0, 14, 5, ($s.Height - 28))) 2.5
+                $ab = New-Object Drawing.SolidBrush $accent; $e.Graphics.FillPath($ab, $bar); $ab.Dispose(); $bar.Dispose()
+            }
         } catch { }
     })
     $card
@@ -114,8 +155,8 @@ function New-Kpi([string]$Caption,[int]$Icon=0) {
     $cap = New-Object Windows.Forms.Label; $cap.Dock = 'Top'; $cap.Height = 22; $cap.Name = 'muted'; $cap.Font = New-Object Drawing.Font('Segoe UI Semibold', 9.5); $cap.Text = $Caption.ToUpperInvariant()
     $body.Controls.Add($sub); $body.Controls.Add($val); $body.Controls.Add($cap)
     if ($Icon) {
-        $pic = New-Object Windows.Forms.PictureBox; $pic.Size = New-Object Drawing.Size(30,30); $pic.Anchor = 'Top,Right'; $pic.Name = 'kpiicon'; $pic.Tag = $Icon
-        $pic.Location = New-Object Drawing.Point(($body.Width - 32), 0)
+        $pic = New-Object Windows.Forms.PictureBox; $pic.Size = New-Object Drawing.Size(40,40); $pic.Anchor = 'Top,Right'; $pic.Name = 'kpiicon'; $pic.Tag = $Icon
+        $pic.Location = New-Object Drawing.Point(($body.Width - 42), 0)
         $body.Controls.Add($pic); $pic.BringToFront()
     }
     $card.Tag.Value = $val; $card.Tag.Sub = $sub; $card.Tag.Caption = $cap
@@ -249,6 +290,7 @@ function Draw-LineChart($g,[float]$W,[float]$H,$Data) {
     if ($pw -lt 20 -or $ph -lt 20) { return }
     $span = ($maxX - $minX).TotalSeconds; if ($span -le 0) { $span = 1 }
     $grid = New-Object Drawing.Pen $script:T.Border
+    $grid.DashStyle = 'Dash'; $grid.DashPattern = [float[]]@(3, 4)
     for ($i = 0; $i -le 4; $i++) {
         $yv = $minY + ($maxY - $minY) * $i / 4; $yy = $top + $ph - $ph * $i / 4
         $g.DrawLine($grid, $left, $yy, ($left + $pw), $yy)
@@ -273,10 +315,24 @@ function Draw-LineChart($g,[float]$W,[float]$H,$Data) {
             $pts.Add((New-Object Drawing.PointF([float]$xx, [float]$yy)))
         }
         $pen = New-Object Drawing.Pen($col, 2.5); $pen.LineJoin = 'Round'
-        if ($pts.Count -gt 1) { $g.DrawLines($pen, $pts.ToArray()) }
-        $dot = New-Object Drawing.SolidBrush $col
-        foreach ($pt in $pts) { $g.FillEllipse($dot, ($pt.X - 3.5), ($pt.Y - 3.5), 7, 7) }
-        $pen.Dispose(); $dot.Dispose()
+        if ($pts.Count -gt 1) {
+            # Soft area under the line, fading to transparent at the baseline.
+            $arr = $pts.ToArray(); $baseY = [float]($top + $ph)
+            $poly = New-Object 'System.Collections.Generic.List[Drawing.PointF]'
+            $poly.Add((New-Object Drawing.PointF($arr[0].X, $baseY))); foreach ($pt in $arr) { $poly.Add($pt) }; $poly.Add((New-Object Drawing.PointF($arr[$arr.Length - 1].X, $baseY)))
+            $areaRect = New-Object Drawing.RectangleF($left, $top, $pw, ($ph + 1))
+            $fill = New-Object Drawing.Drawing2D.LinearGradientBrush($areaRect, [Drawing.Color]::FromArgb(70, $col), [Drawing.Color]::FromArgb(0, $col), 90.0)
+            $g.FillPolygon($fill, $poly.ToArray()); $fill.Dispose()
+            $g.DrawLines($pen, $arr)
+        }
+        # Marker on the latest point only.
+        if ($pts.Count -gt 0) {
+            $lp = $pts[$pts.Count - 1]
+            $halo = New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(50, $col)); $g.FillEllipse($halo, ($lp.X - 7), ($lp.Y - 7), 14, 14); $halo.Dispose()
+            $core = New-Object Drawing.SolidBrush $script:T.Surface; $g.FillEllipse($core, ($lp.X - 4.5), ($lp.Y - 4.5), 9, 9); $core.Dispose()
+            $ring = New-Object Drawing.Pen($col, 2.5); $g.DrawEllipse($ring, ($lp.X - 4.5), ($lp.Y - 4.5), 9, 9); $ring.Dispose()
+        }
+        $pen.Dispose()
         $lb = New-Object Drawing.SolidBrush $col; $g.FillEllipse($lb, ($lx), ($H - 14), 10, 10); $lb.Dispose()
         Draw-Text $g $s.Name 9 $script:T.Muted ($lx + 14) ($H - 18)
         $lx += 30 + $s.Name.Length * 7
@@ -321,29 +377,128 @@ function Compare-GridCells($Grid,$e) {
     if ($null -ne $t1 -and $null -ne $t2 -and $t1 -is [ValueType] -and $t2 -is [ValueType]) { $e.SortResult = ([double]$t1).CompareTo([double]$t2); $e.Handled = $true; return }
     if ([double]::TryParse([string]$e.CellValue1, $st, $inv, [ref]$a) -and [double]::TryParse([string]$e.CellValue2, $st, $inv, [ref]$b)) { $e.SortResult = $a.CompareTo($b); $e.Handled = $true }
 }
-# Theme application. Roles are carried in Control.Name.
+# Buttons are rounded (Region) with an anti-aliased border / active marker
+# painted on top. Handlers are attached once per button.
+$script:BtnRadius = 8
+$script:BtnResize = { param($s,$e)
+    if ($s.Width -lt 4 -or $s.Height -lt 4) { return }
+    $path = New-RoundedPath (New-Object Drawing.RectangleF(0, 0, $s.Width, $s.Height)) $script:BtnRadius
+    $old = $s.Region; $s.Region = New-Object Drawing.Region $path; if ($old) { $old.Dispose() }
+    $path.Dispose()
+}
+$script:BtnPaint = { param($s,$e)
+    try {
+        $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'; $role = [string]$s.Name
+        if ($role -eq 'navactive') {
+            $bar = New-RoundedPath (New-Object Drawing.RectangleF(3, ($s.Height * 0.25), 3.5, ($s.Height * 0.5))) 1.75
+            $br = New-Object Drawing.SolidBrush $script:T.SidebarAccent; $g.FillPath($br, $bar); $br.Dispose(); $bar.Dispose()
+        } elseif ($role -ne 'primary' -and $role -ne 'danger' -and $role -ne 'nav') {
+            $p = New-RoundedPath (New-Object Drawing.RectangleF(0.5, 0.5, ($s.Width - 2), ($s.Height - 2))) $script:BtnRadius
+            $pen = New-Object Drawing.Pen $script:T.Border; $g.DrawPath($pen, $p); $pen.Dispose(); $p.Dispose()
+        }
+    } catch { }
+}
 function Set-ButtonRole($b,[string]$Role) {
     $b.Name = $Role
     $b.FlatStyle = 'Flat'; $b.Cursor = [Windows.Forms.Cursors]::Hand
+    if ($b.AccessibleDescription -ne 'rounded') {
+        $b.AccessibleDescription = 'rounded'
+        $b.Add_Resize($script:BtnResize); $b.Add_Paint($script:BtnPaint)
+        if ($b.Width -ge 4) { & $script:BtnResize $b $null }
+    }
+    $b.FlatAppearance.BorderSize = 0
     $T = $script:T
     switch ($Role) {
-        'primary' { $b.BackColor = $T.Accent; $b.ForeColor = $T.AccentInk; $b.FlatAppearance.BorderSize = 0; $b.FlatAppearance.MouseOverBackColor = [Windows.Forms.ControlPaint]::Light($T.Accent, 0.15); $b.Font = New-Object Drawing.Font('Segoe UI Semibold', 10) }
-        'danger'  { $b.BackColor = $T.Bad; $b.ForeColor = (RGB 255 255 255); $b.FlatAppearance.BorderSize = 0; $b.FlatAppearance.MouseOverBackColor = [Windows.Forms.ControlPaint]::Light($T.Bad, 0.15) }
-        'nav'     { $b.BackColor = $T.Sidebar; $b.ForeColor = $T.SidebarInk; $b.FlatAppearance.BorderSize = 0; $b.FlatAppearance.MouseOverBackColor = $T.SidebarActive; $b.FlatAppearance.MouseDownBackColor = $T.SidebarActive }
-        'navactive' { $b.BackColor = $T.SidebarActive; $b.ForeColor = (RGB 255 255 255); $b.FlatAppearance.BorderSize = 0; $b.FlatAppearance.MouseOverBackColor = $T.SidebarActive }
-        'tile'    { $b.BackColor = $T.Surface; $b.ForeColor = $T.Ink; $b.FlatAppearance.BorderSize = 1; $b.FlatAppearance.BorderColor = $T.Border; $b.FlatAppearance.MouseOverBackColor = $T.AccentSoft; $b.Font = New-Object Drawing.Font('Segoe UI Semibold', 10.5) }
-        default   { $b.BackColor = $T.Surface; $b.ForeColor = $T.Ink; $b.FlatAppearance.BorderSize = 1; $b.FlatAppearance.BorderColor = $T.Border; $b.FlatAppearance.MouseOverBackColor = $T.AccentSoft }
+        'primary' { $b.BackColor = $T.Accent; $b.ForeColor = $T.AccentInk; $b.FlatAppearance.MouseOverBackColor = [Windows.Forms.ControlPaint]::Light($T.Accent, 0.15); $b.FlatAppearance.MouseDownBackColor = [Windows.Forms.ControlPaint]::Dark($T.Accent, 0.1); $b.Font = New-Object Drawing.Font('Segoe UI Semibold', 10) }
+        'danger'  { $b.BackColor = $T.Bad; $b.ForeColor = (RGB 255 255 255); $b.FlatAppearance.MouseOverBackColor = [Windows.Forms.ControlPaint]::Light($T.Bad, 0.15); $b.FlatAppearance.MouseDownBackColor = [Windows.Forms.ControlPaint]::Dark($T.Bad, 0.1) }
+        'nav'     { $b.BackColor = $T.Sidebar; $b.ForeColor = $T.SidebarInk; $b.FlatAppearance.MouseOverBackColor = $T.SidebarActive; $b.FlatAppearance.MouseDownBackColor = $T.SidebarActive }
+        'navactive' { $b.BackColor = $T.SidebarActive; $b.ForeColor = (RGB 255 255 255); $b.FlatAppearance.MouseOverBackColor = $T.SidebarActive; $b.FlatAppearance.MouseDownBackColor = $T.SidebarActive }
+        'tile'    { $b.BackColor = $T.Surface; $b.ForeColor = $T.Ink; $b.FlatAppearance.MouseOverBackColor = $T.AccentSoft; $b.FlatAppearance.MouseDownBackColor = $T.AccentSoft; $b.Font = New-Object Drawing.Font('Segoe UI Semibold', 10.5) }
+        default   { $b.BackColor = $T.Surface; $b.ForeColor = $T.Ink; $b.FlatAppearance.MouseOverBackColor = $T.AccentSoft; $b.FlatAppearance.MouseDownBackColor = $T.AccentSoft }
     }
+    $b.Invalidate()
+}
+# Grid header: flat caption in small muted caps, a hairline underneath and a
+# sort arrow. Painted by hand so it matches the card look in both themes.
+function Paint-GridHeader($Grid,$e) {
+    if ($e.RowIndex -ne -1 -or $e.ColumnIndex -lt 0) { return }
+    $e.Handled = $true
+    $g = $e.Graphics; $r = $e.CellBounds
+    $bg = New-Object Drawing.SolidBrush $script:T.Surface2; $g.FillRectangle($bg, $r); $bg.Dispose()
+    $pen = New-Object Drawing.Pen $script:T.Border; $g.DrawLine($pen, $r.X, ($r.Bottom - 1), $r.Right, ($r.Bottom - 1)); $pen.Dispose()
+    $col = $Grid.Columns[$e.ColumnIndex]
+    $f = New-Object Drawing.Font('Segoe UI Semibold', 8.5); $br = New-Object Drawing.SolidBrush $script:T.Muted
+    $sf = New-Object Drawing.StringFormat; $sf.LineAlignment = 'Center'; $sf.Trimming = 'EllipsisCharacter'; $sf.FormatFlags = 'NoWrap'
+    $textRect = New-Object Drawing.RectangleF(($r.X + 12), $r.Y, [Math]::Max(1, ($r.Width - 32)), $r.Height)
+    $g.TextRenderingHint = 'ClearTypeGridFit'
+    $g.DrawString(([string]$e.Value).ToUpperInvariant(), $f, $br, $textRect, $sf)
+    if ($Grid.SortedColumn -and $Grid.SortedColumn.Index -eq $e.ColumnIndex) {
+        $cx = $r.Right - 14; $cy = $r.Y + $r.Height / 2
+        $pts = if ($Grid.SortOrder -eq 'Ascending') {
+            [Drawing.PointF[]]@((New-Object Drawing.PointF(($cx - 4), ($cy + 2))), (New-Object Drawing.PointF(($cx + 4), ($cy + 2))), (New-Object Drawing.PointF($cx, ($cy - 3))))
+        } else {
+            [Drawing.PointF[]]@((New-Object Drawing.PointF(($cx - 4), ($cy - 2))), (New-Object Drawing.PointF(($cx + 4), ($cy - 2))), (New-Object Drawing.PointF($cx, ($cy + 3))))
+        }
+        $g.SmoothingMode = 'AntiAlias'; $ab = New-Object Drawing.SolidBrush $script:T.Accent; $g.FillPolygon($ab, $pts); $ab.Dispose()
+    }
+    $f.Dispose(); $br.Dispose(); $sf.Dispose()
+}
+# Themed replacement for MessageBox. $Confirm: Yes/No question (default No,
+# Esc = No, returns $true for Yes); otherwise an OK notice (returns $true).
+function Show-Message([string]$Text,[string]$Title='PC Control Center',[string]$Kind='info',[bool]$Confirm=$false) {
+    $T = $script:T
+    $d = New-Object Windows.Forms.Form
+    $d.Text = $Title; $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false; $d.ShowInTaskbar = $false
+    $d.StartPosition = 'CenterParent'; $d.Font = New-Object Drawing.Font('Segoe UI', 10); $d.AutoScaleMode = 'Dpi'
+    $textW = 360
+    $measured = [Windows.Forms.TextRenderer]::MeasureText($Text, $d.Font, (New-Object Drawing.Size($textW, 0)), [Windows.Forms.TextFormatFlags]'WordBreak')
+    $bodyH = [Math]::Min(340, [Math]::Max(48, $measured.Height + 4))
+    $body = New-Object Windows.Forms.Panel; $body.Name = 'surface'; $body.Dock = 'Top'; $body.Height = $bodyH + 52; $body.Padding = New-Object Windows.Forms.Padding(0)
+    $glyph = switch ($Kind) { 'warn' { 0xE7BA } 'bad' { 0xE783 } default { 0xE946 } }
+    $col = switch ($Kind) { 'warn' { $T.Warn } 'bad' { $T.Bad } default { $T.Accent } }
+    $pic = New-Object Windows.Forms.PictureBox; $pic.Location = New-Object Drawing.Point(26, 26); $pic.Size = New-Object Drawing.Size(48, 48); $pic.Image = New-BadgeBitmap $glyph $col 48 $true
+    $scroll = New-Object Windows.Forms.Panel; $scroll.Name = 'surface'; $scroll.AutoScroll = $true; $scroll.Location = New-Object Drawing.Point(94, 26); $scroll.Size = New-Object Drawing.Size(($textW + 20), $bodyH)
+    $lbl = New-Object Windows.Forms.Label; $lbl.AutoSize = $true; $lbl.MaximumSize = New-Object Drawing.Size($textW, 0); $lbl.Text = $Text; $lbl.Location = New-Object Drawing.Point(0, 0)
+    $scroll.Controls.Add($lbl); $body.Controls.Add($pic); $body.Controls.Add($scroll)
+    $bar = New-Object Windows.Forms.FlowLayoutPanel; $bar.Dock = 'Fill'; $bar.FlowDirection = 'RightToLeft'; $bar.Padding = New-Object Windows.Forms.Padding(16, 14, 16, 0)
+    $mk = {
+        param([string]$Txt,[string]$Role,$Result)
+        $b = New-Object Windows.Forms.Button; $b.Text = $Txt; $b.Size = New-Object Drawing.Size(110, 36); $b.Margin = New-Object Windows.Forms.Padding(8, 0, 0, 0)
+        $b.DialogResult = $Result; $b.Name = $Role; $b
+    }
+    if ($Confirm) {
+        $no = & $mk 'No' 'primary' 'No'; $yes = & $mk 'Yes' 'secondary' 'Yes'
+        $bar.Controls.Add($no); $bar.Controls.Add($yes); $d.CancelButton = $no; $d.AcceptButton = $no
+        $no.Tag = 'default'; $d.Add_Shown({ param($s,$e) foreach ($c in $s.Controls) { foreach ($b in $c.Controls) { if ($b.Tag -eq 'default') { [void]$b.Focus() } } } })
+    } else {
+        $ok = & $mk 'OK' 'primary' 'OK'; $bar.Controls.Add($ok); $d.AcceptButton = $ok; $d.CancelButton = $ok
+    }
+    $d.Controls.Add($bar); $d.Controls.Add($body)
+    $d.ClientSize = New-Object Drawing.Size(($textW + 94 + 46), ($body.Height + 66))
+    Apply-Theme $d; Set-TitleBarTheme $d
+    try {
+        $owner = [Windows.Forms.Form]::ActiveForm
+        $res = if ($owner) { $d.ShowDialog($owner) } else { $d.ShowDialog() }
+        return ($res -eq [Windows.Forms.DialogResult]::Yes -or $res -eq [Windows.Forms.DialogResult]::OK)
+    } finally { $d.Dispose() }
+}
+
+# Subtle row highlight under the mouse (selection colour still wins).
+function Add-GridHover($g) {
+    $g.Add_CellMouseEnter({ param($s,$e) if ($e.RowIndex -ge 0 -and $e.RowIndex -lt $s.Rows.Count) { $s.Rows[$e.RowIndex].DefaultCellStyle.BackColor = $(if ($script:ThemeName -eq 'Dark') { $script:T.Surface2 } else { $script:T.Bg }) } })
+    $g.Add_CellMouseLeave({ param($s,$e) if ($e.RowIndex -ge 0 -and $e.RowIndex -lt $s.Rows.Count) { $s.Rows[$e.RowIndex].DefaultCellStyle.BackColor = [Drawing.Color]::Empty } })
 }
 function Set-GridTheme($g) {
     $T = $script:T
     $g.EnableHeadersVisualStyles = $false
     $g.BackgroundColor = $T.Surface; $g.GridColor = $T.Border; $g.BorderStyle = 'None'
     $g.CellBorderStyle = 'SingleHorizontal'; $g.ColumnHeadersBorderStyle = 'None'
-    $g.ColumnHeadersHeightSizeMode = 'DisableResizing'; $g.ColumnHeadersHeight = 38; $g.RowTemplate.Height = 32
-    $h = $g.ColumnHeadersDefaultCellStyle; $h.BackColor = $T.Surface2; $h.ForeColor = $T.Muted; $h.Font = New-Object Drawing.Font('Segoe UI Semibold', 9.5); $h.SelectionBackColor = $T.Surface2; $h.Padding = New-Object Windows.Forms.Padding(6,0,6,0)
+    $g.ColumnHeadersHeightSizeMode = 'DisableResizing'; $g.ColumnHeadersHeight = 40; $g.RowTemplate.Height = 36
+    foreach ($row in $g.Rows) { if ($row.Height -ne 36) { $row.Height = 36 } }
+    $h = $g.ColumnHeadersDefaultCellStyle; $h.BackColor = $T.Surface2; $h.ForeColor = $T.Muted; $h.Font = New-Object Drawing.Font('Segoe UI Semibold', 8.5); $h.SelectionBackColor = $T.Surface2; $h.SelectionForeColor = $T.Muted; $h.Padding = New-Object Windows.Forms.Padding(6,0,6,0)
     $c = $g.DefaultCellStyle; $c.BackColor = $T.Surface; $c.ForeColor = $T.Ink; $c.SelectionBackColor = $T.AccentSoft; $c.SelectionForeColor = $T.Ink; $c.Padding = New-Object Windows.Forms.Padding(6,0,6,0)
-    $g.AlternatingRowsDefaultCellStyle.BackColor = $T.Surface2
+    $g.AlternatingRowsDefaultCellStyle.BackColor = $T.Surface
+    foreach ($row in $g.Rows) { if ($row.DefaultCellStyle.BackColor -ne [Drawing.Color]::Empty -and $row.DefaultCellStyle.BackColor -ne $T.Surface) { $row.DefaultCellStyle.BackColor = [Drawing.Color]::Empty } }
     foreach ($row in $g.Rows) { foreach ($cell in $row.Cells) { if ($cell.Style.ForeColor -eq $script:LastInk) { $cell.Style.ForeColor = $T.Ink } } }
 }
 $script:LastInk = $script:T.Ink
@@ -372,7 +527,7 @@ function Apply-Theme($Control) {
             }
             if ($name -eq 'muted' -and $c.Tag -is [string]) { $c.ForeColor = switch ($c.Tag) { 'good' { $T.Good } 'warn' { $T.Warn } 'bad' { $T.Bad } default { $T.Muted } } }
         }
-        elseif ($c -is [Windows.Forms.PictureBox] -and $name -eq 'kpiicon') { $old = $c.Image; $c.Image = New-GlyphBitmap ([int]$c.Tag) $T.Accent 24; if ($old) { $old.Dispose() } }
+        elseif ($c -is [Windows.Forms.PictureBox] -and $name -eq 'kpiicon') { $old = $c.Image; $c.Image = New-BadgeBitmap ([int]$c.Tag) $T.Accent 40; if ($old) { $old.Dispose() } }
         elseif ($c -is [Windows.Forms.TabPage]) { $c.BackColor = $T.Bg; $c.ForeColor = $T.Ink }
         elseif ($c -is [Windows.Forms.Panel] -or $c -is [Windows.Forms.SplitContainer] -or $c -is [Windows.Forms.TableLayoutPanel] -or $c -is [Windows.Forms.FlowLayoutPanel]) {
             if ($name -like 'side*') { $c.BackColor = $T.Sidebar }

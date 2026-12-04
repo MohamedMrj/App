@@ -20,8 +20,23 @@ $engine = Join-Path $PSScriptRoot 'Engine'
 . "$engine\DevCaches.ps1"
 . "$engine\PackageActions.ps1"
 $appVersion = $script:PccVersion
-function Alert([string]$message) { [void][Windows.Forms.MessageBox]::Show($message,'PC Control Center','OK','Information') }
-function Ask([string]$message) { [Windows.Forms.MessageBox]::Show($message,'Confirm operation','YesNo','Warning','Button2') -eq [Windows.Forms.DialogResult]::Yes }
+# Themed message dialogs (UiKit: Show-Message). Ask defaults to "No".
+function Alert([string]$message) { [void](Show-Message $message 'PC Control Center' 'info' $false) }
+function Ask([string]$message) { Show-Message $message 'Confirm operation' 'warn' $true }
+# Theme a dialog (colours, caption, rounded buttons) and show it over the main window.
+function Show-Styled($d) {
+    $d.Padding = New-Object Windows.Forms.Padding(0)
+    # Default-sized dialog buttons become proper buttons; the Enter button is the primary one.
+    $st = New-Object 'System.Collections.Generic.Stack[object]'; $st.Push($d)
+    while($st.Count){
+        $c=$st.Pop()
+        if($c -is [Windows.Forms.Button] -and $c.Height -lt 30){ $c.AutoSize=$true; $c.MinimumSize=New-Object Drawing.Size(100,34); $c.Margin=New-Object Windows.Forms.Padding(6,4,6,4) }
+        foreach($k in $c.Controls){ $st.Push($k) }
+    }
+    if($d.AcceptButton -is [Windows.Forms.Button]){ $d.AcceptButton.Name='primary' }
+    Apply-Theme $d; Set-TitleBarTheme $d
+    $d.ShowDialog($form)
+}
 # A fresh install has no data folders yet: create them (empty, user-level) instead of failing.
 function Initialize-Workspace {
     foreach($sub in @('','Logs','Logs\Audits','Logs\Dashboard','Archives','Configuration','Inventory')){
@@ -98,7 +113,8 @@ function Grid-New {
     # Numeric columns sort as numbers (cells hold invariant-culture strings, or
     # a numeric Tag behind a friendly label such as "1.2 GB").
     $g.Add_SortCompare({ param($sender,$e) Compare-GridCells $sender $e })
-    $g.Add_CellPainting({ param($sender,$e) try{ Paint-ShareCell $sender $e }catch{} })
+    $g.Add_CellPainting({ param($sender,$e) try{ Paint-GridHeader $sender $e; Paint-ShareCell $sender $e }catch{} })
+    Add-GridHover $g
     $g
 }
 # Column header text for people: "ChangeFromBaselineGiB" -> "Change from baseline (GB)".
@@ -210,11 +226,12 @@ $brand.Controls.AddRange(@($brandIcon,$brandTitle,$brandSub))
 $navList=New-Object Windows.Forms.FlowLayoutPanel; $navList.Dock='Fill'; $navList.FlowDirection='TopDown'; $navList.WrapContents=$false; $navList.Name='sidenav'; $navList.Padding=New-Object Windows.Forms.Padding(12,4,12,4); $navList.AutoScroll=$true
 $sideFoot=New-Object Windows.Forms.Panel; $sideFoot.Dock='Bottom'; $sideFoot.Height=146; $sideFoot.Name='sidefoot'
 $sideDrive=New-Object Windows.Forms.Label; $sideDrive.Name='side'; $sideDrive.Location=New-Object Drawing.Point(20,6); $sideDrive.Size=New-Object Drawing.Size(200,36); $sideDrive.Font=New-Object Drawing.Font('Segoe UI',8.5)
-$advButton=New-Object Windows.Forms.Button; $advButton.Location=New-Object Drawing.Point(12,46); $advButton.Size=New-Object Drawing.Size(212,38); $advButton.TextAlign='MiddleLeft'; $advButton.TextImageRelation='ImageBeforeText'; $advButton.Padding=New-Object Windows.Forms.Padding(10,0,0,0); Set-ButtonRole $advButton 'nav'
+$advButton=New-Object Windows.Forms.Button; $advButton.Location=New-Object Drawing.Point(12,46); $advButton.Size=New-Object Drawing.Size(212,38); $advButton.TextAlign='MiddleLeft'; $advButton.ImageAlign='MiddleLeft'; $advButton.TextImageRelation='ImageBeforeText'; $advButton.Padding=New-Object Windows.Forms.Padding(10,0,0,0); Set-ButtonRole $advButton 'nav'
 $advButton.Add_Click({ try{ Set-AdvancedMode (-not $script:showAdvanced) }catch{ Alert $_.Exception.Message } })
-$themeButton=New-Object Windows.Forms.Button; $themeButton.Location=New-Object Drawing.Point(12,90); $themeButton.Size=New-Object Drawing.Size(212,38); $themeButton.TextAlign='MiddleLeft'; $themeButton.TextImageRelation='ImageBeforeText'; $themeButton.Padding=New-Object Windows.Forms.Padding(10,0,0,0); Set-ButtonRole $themeButton 'nav'
+$themeButton=New-Object Windows.Forms.Button; $themeButton.Location=New-Object Drawing.Point(12,90); $themeButton.Size=New-Object Drawing.Size(212,38); $themeButton.TextAlign='MiddleLeft'; $themeButton.ImageAlign='MiddleLeft'; $themeButton.TextImageRelation='ImageBeforeText'; $themeButton.Padding=New-Object Windows.Forms.Padding(10,0,0,0); Set-ButtonRole $themeButton 'nav'
 $themeButton.Add_Click({ try{ Switch-Theme }catch{ Alert $_.Exception.Message } })
 $sideFoot.Controls.AddRange(@($sideDrive,$advButton,$themeButton))
+$sideFoot.Add_Paint({ param($s,$e) try{ $pn=New-Object Drawing.Pen $script:T.SidebarActive; $e.Graphics.DrawLine($pn,16,0,($s.Width-16),0); $pn.Dispose() }catch{} })
 $sidebar.Controls.Add($navList); $sidebar.Controls.Add($sideFoot); $sidebar.Controls.Add($brand)
 $bottomBar=New-Object Windows.Forms.Panel; $bottomBar.Dock='Bottom'; $bottomBar.Height=42; $bottomBar.Name='surface'; $bottomBar.Padding=New-Object Windows.Forms.Padding(18,7,12,7)
 $busyBar=New-Object Windows.Forms.ProgressBar; $busyBar.Style='Marquee'; $busyBar.MarqueeAnimationSpeed=30; $busyBar.Dock='Left'; $busyBar.Width=120; $busyBar.Visible=$false
@@ -314,8 +331,8 @@ $homeScroll=New-Object Windows.Forms.Panel; $homeScroll.Dock='Fill'; $homeScroll
 $homeGrid=New-Object Windows.Forms.TableLayoutPanel; $homeGrid.Dock='Top'; $homeGrid.Height=1000; $homeGrid.ColumnCount=2; $homeGrid.RowCount=5
 [void]$homeGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',50))); [void]$homeGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent',50)))
 # Rows: status banner, KPIs, quick actions, charts, space + attention.
-foreach($h in @(96,140,124,320,340)){ [void]$homeGrid.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',$h))) }
-$homeGrid.Height=1024
+foreach($h in @(96,140,138,320,340)){ [void]$homeGrid.RowStyles.Add((New-Object Windows.Forms.RowStyle('Absolute',$h))) }
+$homeGrid.Height=1038
 # Status banner: one plain sentence about the PC and the single best next step.
 $heroCard=New-Card; $heroCard.Padding=New-Object Windows.Forms.Padding(20,10,20,10)
 $heroTable=New-Object Windows.Forms.TableLayoutPanel; $heroTable.Dock='Fill'; $heroTable.ColumnCount=3; $heroTable.RowCount=1; $heroTable.Name='cardbody'
@@ -335,7 +352,7 @@ $heroCard.Tag.Body.Controls.Add($heroTable); $homeGrid.Controls.Add($heroCard,0,
 function Set-Hero([string]$state,[string]$title,[string]$sub,[string]$buttonText,[scriptblock]$action){
     $col=switch($state){'good'{$script:T.Good}'warn'{$script:T.Warn}'bad'{$script:T.Bad}default{$script:T.Accent}}
     $glyph=switch($state){'good'{0xE73E}'warn'{0xE7BA}'bad'{0xE783}default{0xE946}}
-    $old=$heroIcon.Image; $heroIcon.Image=New-GlyphBitmap $glyph $col 38; if($old){$old.Dispose()}
+    $old=$heroIcon.Image; $heroIcon.Image=New-BadgeBitmap $glyph $col 52 $true; if($old){$old.Dispose()}; $heroCard.Tag.Accent=$col; $heroCard.Invalidate()
     $heroTitle.Text=$title; $heroSub.Text=$sub; $heroBtn.Text=$buttonText; $heroBtn.Tag=$action
 }
 $kpiRow=New-Object Windows.Forms.TableLayoutPanel; $kpiRow.Dock='Fill'; $kpiRow.ColumnCount=4; $kpiRow.RowCount=1; $kpiRow.Margin=New-Object Windows.Forms.Padding(0)
@@ -370,7 +387,7 @@ $actionsCard=New-Card 'What would you like to do?'
 $actionTiles=New-Object Windows.Forms.FlowLayoutPanel; $actionTiles.Dock='Fill'; $actionTiles.WrapContents=$true
 $actionsCard.Tag.Body.Controls.Add($actionTiles); $homeGrid.Controls.Add($actionsCard,0,2); $homeGrid.SetColumnSpan($actionsCard,2)
 function Add-ActionTile([string]$text,[int]$icon,[scriptblock]$action,[string]$role='tile',[bool]$lock=$true){
-    $b=New-Object Windows.Forms.Button; $b.Text='  '+$text; $b.Size=New-Object Drawing.Size(226,62); $b.Margin=New-Object Windows.Forms.Padding(0,0,12,10)
+    $b=New-Object Windows.Forms.Button; $b.Text='  '+$text; $b.Size=New-Object Drawing.Size(226,62); $b.Margin=New-Object Windows.Forms.Padding(0,2,12,0)
     $b.TextAlign='MiddleLeft'; $b.ImageAlign='MiddleLeft'; $b.TextImageRelation='ImageBeforeText'; $b.Padding=New-Object Windows.Forms.Padding(12,0,0,0)
     Set-ButtonRole $b $role; $b.Tag=@{Action=$action;Icon=$icon}
     $b.Add_Click({param($s,$e) try{ & $s.Tag.Action }catch{ Alert $_.Exception.Message }})
@@ -380,7 +397,7 @@ Add-ActionTile 'Check storage now' 0xE721 { Run-Audit $true } 'primary'
 Add-ActionTile 'Clean up junk files' 0xEA99 { Start-JunkPreview } 'tile'
 Add-ActionTile 'See what uses space' 0xEDA2 { $tabs.SelectedTab=$reportsTab } 'tile' $false
 Add-ActionTile 'Manage projects' 0xE8B7 { $tabs.SelectedTab=$projectsTab } 'tile' $false
-Add-ActionTile 'Install or remove apps' 0xE71D { $tabs.SelectedTab=$softwareTab } 'tile' $false
+Add-ActionTile 'Manage apps' 0xE71D { $tabs.SelectedTab=$softwareTab } 'tile' $false
 $homeScroll.Controls.Add($homeGrid)
 $homeTab.Controls.Add($homeScroll)
 $homeScroll.Add_Resize({ param($s,$e) $homeGrid.Width=$s.ClientSize.Width })
@@ -771,7 +788,7 @@ function Show-ScheduleDialog {
     $cancel=New-Object Windows.Forms.Button; $cancel.Text='Cancel'; $cancel.DialogResult='Cancel'; $cancel.Location=New-Object Drawing.Point(300,236); $cancel.Size=New-Object Drawing.Size(90,32)
     $d.AcceptButton=$ok; $d.CancelButton=$cancel
     $d.Controls.AddRange(@($l1,$freq,$l2,$day,$l3,$time,$l4,$scope,$note,$ok,$cancel))
-    try{ if($d.ShowDialog($form) -ne 'OK'){ return $null }; @{ Frequency=[string]$freq.SelectedItem; Day=[string]$day.SelectedItem; Time=$time.Text.Trim(); Full=($scope.SelectedIndex -eq 1) } } finally { $d.Dispose() }
+    try{ if((Show-Styled $d) -ne 'OK'){ return $null }; @{ Frequency=[string]$freq.SelectedItem; Day=[string]$day.SelectedItem; Time=$time.Text.Trim(); Full=($scope.SelectedIndex -eq 1) } } finally { $d.Dispose() }
 }
 function Enable-AutoCheck {
     $spec=Show-ScheduleDialog
@@ -836,7 +853,7 @@ function Show-SetupWizard([bool]$firstRun=$true) {
         $shotTimer.Start()
     }
     try{
-        $res=$d.ShowDialog($form)
+        $res=(Show-Styled $d)
         if($res -ne 'OK'){
             if($firstRun){ $s.FirstRunDone=$true; Save-PccSettings $s }   # skipping is a choice: do not ask again
             return
@@ -872,6 +889,7 @@ function Apply-AppTheme {
     $form.SuspendLayout()
     try {
         Apply-Theme $form
+        Set-TitleBarTheme $form
         foreach($b in $actionTiles.Controls){ $ic=if($b.Name -eq 'primary'){$script:T.AccentInk}else{$script:T.Accent}; $old=$b.Image; $b.Image=New-GlyphBitmap ([int]$b.Tag.Icon) $ic 22; if($old){$old.Dispose()} }
         $old=$brandIcon.Image; $brandIcon.Image=New-GlyphBitmap 0xE7F4 $script:T.SidebarAccent 28; if($old){$old.Dispose()}
         Set-AdvancedMode $script:showAdvanced $false
@@ -1447,7 +1465,7 @@ function Show-TextDialog([string]$title,[string]$text,[string]$okText='',[string
     if($ok){$ok.Name='primary'}
     Apply-Theme $d
     try{
-        $res=$d.ShowDialog($form)
+        $res=(Show-Styled $d)
         [pscustomobject]@{OK=($res -eq [Windows.Forms.DialogResult]::OK);Checked=$(if($check){$check.Checked}else{$false})}
     }finally{$d.Dispose()}
 }
@@ -1591,7 +1609,7 @@ function New-ProjectFolder {
     $d=New-Object Windows.Forms.Form; $d.Text='New local project folder'; $d.Size=New-Object Drawing.Size(460,160); $d.StartPosition='CenterParent'
     $p=Panel-Flow; $p.Dock='Fill'; $d.Controls.Add($p); $p.Controls.Add((Text-Label 'Folder name'))
     $name=Box-Input $p 220; $ok=New-Object Windows.Forms.Button; $ok.Text='Create'; $ok.DialogResult='OK'; $p.Controls.Add($ok); $d.AcceptButton=$ok
-    try { if($d.ShowDialog($form) -ne 'OK'){return}; $n=$name.Text.Trim(); if($n -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$'){throw 'Use 1-80 letters, numbers, underscores or hyphens.'}; $target=Join-Path 'C:\Development\ActiveProjects' $n; New-Item -ItemType Directory -Path 'C:\Development\ActiveProjects' -Force | Out-Null; New-Item -ItemType Directory -Path $target -ErrorAction Stop | Out-Null; Refresh-Projects } finally {$d.Dispose()}
+    try { if((Show-Styled $d) -ne 'OK'){return}; $n=$name.Text.Trim(); if($n -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$'){throw 'Use 1-80 letters, numbers, underscores or hyphens.'}; $target=Join-Path 'C:\Development\ActiveProjects' $n; New-Item -ItemType Directory -Path 'C:\Development\ActiveProjects' -Force | Out-Null; New-Item -ItemType Directory -Path $target -ErrorAction Stop | Out-Null; Refresh-Projects } finally {$d.Dispose()}
 }
 function Restore-ProjectDependencies {
     $p=(Selected-Project).Path
@@ -1773,7 +1791,7 @@ function Show-DuplicateOptions {
     $cancel=New-Object Windows.Forms.Button; $cancel.Text='Cancel'; $cancel.DialogResult='Cancel'; $cancel.Location=New-Object Drawing.Point(430,386); $cancel.Size=New-Object Drawing.Size(90,34)
     $d.AcceptButton=$ok; $d.CancelButton=$cancel; $d.Controls.AddRange(@($l,$list,$add,$l2,$size,$note,$ok,$cancel))
     try{
-        if($d.ShowDialog($form) -ne 'OK'){ return $null }
+        if((Show-Styled $d) -ne 'OK'){ return $null }
         $roots=@(foreach($i in $list.CheckedItems){ [string]$i })
         if(-not $roots.Count){ Alert 'Tick at least one folder.'; return $null }
         @{ Roots=$roots; MinKB=([int]($size.SelectedItem -replace ' MB','')*1024) }
@@ -1794,7 +1812,7 @@ function Show-KeepRuleDialog([string[]]$roots) {
     $cancel=New-Object Windows.Forms.Button; $cancel.Text='Cancel'; $cancel.DialogResult='Cancel'; $cancel.Location=New-Object Drawing.Point(440,300); $cancel.Size=New-Object Drawing.Size(90,34)
     $d.AcceptButton=$ok; $d.CancelButton=$cancel; $d.Controls.AddRange(@($l,$rOld,$rNew,$rShort,$rFolder,$pick,$note,$ok,$cancel))
     try{
-        if($d.ShowDialog($form) -ne 'OK'){ return $null }
+        if((Show-Styled $d) -ne 'OK'){ return $null }
         $rule=if($rNew.Checked){'Newest'}elseif($rShort.Checked){'ShortestPath'}elseif($rFolder.Checked -and $pick.SelectedItem){'PreferFolder'}else{'Oldest'}
         @{ Rule=$rule; Folder=$(if($rule -eq 'PreferFolder'){ [string]$pick.SelectedItem }else{ '' }) }
     } finally { $d.Dispose() }
