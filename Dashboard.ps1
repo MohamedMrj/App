@@ -168,12 +168,12 @@ function Set-Status([string]$text,[string]$state=''){
 # receives the task folder, so engines can hand back structured results.
 # $stay: keep the user on the current page; progress shows in the status bar.
 # Otherwise the Activity page opens (for tasks whose output is the result).
-function Start-Task([string]$label,[string]$command,[scriptblock]$onSuccess=$null,[string]$cancelWarning='',[bool]$stay=$false) {
+function Start-Task([string]$label,[string]$command,[scriptblock]$onSuccess=$null,[string]$cancelWarning='',[bool]$stay=$false,[bool]$showResult=$false) {
     Require-Drive
     if($null -ne $script:task){throw 'Another operation is already running.'}
     $dir=New-RunFolder (Join-Path $root 'Logs\Dashboard') 'Task'
     $w=Start-WorkerProcess $command $dir
-    $script:task=[pscustomobject]@{Process=$w.Process;Label=$label;Output=$w.Output;Error=$w.Error;Folder=$dir;Elevated=$false;Completion=$w.Completion;OnSuccess=$onSuccess;Cancelled=$false;CancelWarning=$cancelWarning}
+    $script:task=[pscustomobject]@{Process=$w.Process;Label=$label;Output=$w.Output;Error=$w.Error;Folder=$dir;Elevated=$false;Completion=$w.Completion;OnSuccess=$onSuccess;Cancelled=$false;CancelWarning=$cancelWarning;ShowResult=$showResult;OutFile='';Marker=''}
     Set-Busy $true; $status.Text="Running: $label"; $activity.Text="Starting $label..."
     if(-not $stay){$tabs.SelectedTab=$activityTab}
 }
@@ -188,16 +188,11 @@ function Cancel-Task {
     Stop-WorkerTree $t.Process
 }
 function Start-Optimize([bool]$apply) {
-    Require-Drive
     if($null -ne $script:task){throw 'Another operation is already running.'}
     if($apply -and -not (Ask 'Windows optimization was already performed. Reapply the default changes? The original restore-point safeguard remains enabled. No OneDrive or Xbox removal flags are added.')){return}
     $command='& ' + (Quote-PS (Join-Path $engine 'Optimize-Windows.ps1'))
     if($apply){$command+=' -Apply'}
-    $command+='; Write-Host "Review the output before closing."; Read-Host "Press Enter to close"'
-    $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-    $proc=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand',$encoded) -Verb RunAs -PassThru
-    $script:task=[pscustomobject]@{Process=$proc;Label='Windows optimization (external console)';Output='';Error='';Folder=(Join-Path $env:LOCALAPPDATA 'WindowsOptimization');Elevated=$true}
-    Set-Busy $true; $status.Text='Windows optimization console opened'; $tabs.SelectedTab=$activityTab; $activity.Text='Review the elevated console and its output. Close it when finished.'
+    [void](Start-ElevatedTask $(if($apply){'Windows optimization (apply)'}else{'Windows optimization (preview)'}) $command)
 }
 # ---- Application shell: sidebar navigation, page header, status bar ------
 # Pages are TabPages with the tab strip hidden; the sidebar selects them.
@@ -413,7 +408,7 @@ $reportsTab=Tab-New 'Storage & reports' 'Storage' 'See which folders use your di
 $reportsBar.Controls.Add((Text-Label 'Results from'))
 $reportPick=New-Object PCC.UiCombo; $reportPick.DropDownStyle='DropDownList'; $reportPick.Width=330; $reportsBar.Controls.Add($reportPick)
 $reportGrid=Grid-New
-[void](Btn $reportsBar 'Open report' { if($script:selectedAudit){Open-Local (Join-Path $script:selectedAudit 'Report.html')}else{throw 'No storage check yet. Click Check storage now.'} } $false)
+[void](Btn $reportsBar 'Open report' { if($script:selectedAudit){Show-HtmlReport 'Storage check report' (Join-Path $script:selectedAudit 'Report.html')}else{throw 'No storage check yet. Click Check storage now.'} } $false)
 $viewBar=Panel-Flow; $viewBar.Controls.Add((Text-Label 'Show'))
 $viewPick=New-Object PCC.UiCombo; $viewPick.DropDownStyle='DropDownList'; $viewPick.Width=190
 [void]$viewPick.Items.AddRange([object[]]@('Browse folders','Largest folders','Largest files','Cache locations','Folder changes','Application changes','Installed applications','Scan issues','Drive history'))
@@ -601,7 +596,7 @@ $configRow=Panel-Flow; $configBar.Controls.Add($configRow)
 [void](Btn $configRow 'Open caches' { Open-Local (Join-Path (Get-PccSettings).DevRoot 'Caches') } $false)
 $configRow2=Panel-Flow; $configBar.Controls.Add($configRow2)
 [void](Btn $configRow2 'Open active SSD projects' { Open-Local (Get-PccSettings).ActiveProjectRoots[0] } $false)
-[void](Btn $configRow2 'WSL status' { Start-Task 'WSL status' '& wsl.exe --version; & wsl.exe --status; & wsl.exe --list --all --verbose' })
+[void](Btn $configRow2 'WSL status' { Start-Task 'WSL status' '& wsl.exe --version; & wsl.exe --status; & wsl.exe --list --all --verbose' $null '' $false $true })
 $configBar.Controls.Add((Text-Label 'Expected vs persistent user environment variables. Restore configured paths only when needed. It backs up values and does not migrate files.' 9))
 $configGrid=Grid-New; Tab-Layout $configTab $configGrid $configBar
 # Projects and tool inventory
@@ -650,11 +645,11 @@ $devToolsRow=Panel-Flow; $devToolsBar.Controls.Add($devToolsRow)
 [void](Btn $devToolsRow 'Project dependencies' { Start-DependencyScan })
 [void](Btn $devToolsRow 'Who uses what' { Show-DependencyUsers } $false)
 [void](Btn $devToolsRow 'Copy environment brief for AI' { Copy-AiEnvironmentBrief } $false)
-[void](Btn $devToolsRow 'uv Python versions' { Start-Task 'uv Python versions' '& uv python list --only-installed; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' })
-[void](Btn $devToolsRow 'uv tools' { Start-Task 'uv tools' '& uv tool list; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' })
-[void](Btn $devToolsRow 'npm global packages' { Start-Task 'npm global packages' '& npm.cmd list -g --depth=0; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}' })
-[void](Btn $devToolsRow 'npm locations' { Start-Task 'npm locations' '& npm.cmd config get cache; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}; & npm.cmd root -g; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}' })
-[void](Btn $devToolsRow 'VS Code extensions' { Start-Task 'VS Code extensions' '& code.cmd --list-extensions --show-versions; if($LASTEXITCODE -ne 0){throw "code failed: $LASTEXITCODE"}' })
+[void](Btn $devToolsRow 'uv Python versions' { Start-Task 'uv Python versions' '& uv python list --only-installed; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' $null '' $false $true })
+[void](Btn $devToolsRow 'uv tools' { Start-Task 'uv tools' '& uv tool list; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' $null '' $false $true })
+[void](Btn $devToolsRow 'npm global packages' { Start-Task 'npm global packages' '& npm.cmd list -g --depth=0; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}' $null '' $false $true })
+[void](Btn $devToolsRow 'npm locations' { Start-Task 'npm locations' '& npm.cmd config get cache; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}; & npm.cmd root -g; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}' $null '' $false $true })
+[void](Btn $devToolsRow 'VS Code extensions' { Start-Task 'VS Code extensions' '& code.cmd --list-extensions --show-versions; if($LASTEXITCODE -ne 0){throw "code failed: $LASTEXITCODE"}' $null '' $false $true })
 $devToolsBar.Controls.Add((Text-Label 'Tool paths come from this dashboard process. Restart after installs or user environment changes.' 9))
 $devToolsGrid=Grid-New; Tab-Layout $devToolsTab $devToolsGrid $devToolsBar
 # System utilities
@@ -672,7 +667,7 @@ $optRow=Panel-Flow; $systemBody.Controls.Add($optRow)
 [void](Btn $optRow 'Preview optimization' { Start-Optimize $false })
 [void](Btn $optRow 'Apply optimization' { Start-Optimize $true })
 [void](Btn $optRow 'Optimization logs' { Open-Local (Join-Path $env:LOCALAPPDATA 'WindowsOptimization') } $false)
-$systemBody.Controls.Add((Text-Label 'The optimization tool opens its own elevated console and preserves the existing restore-point safeguard.' 9))
+$systemBody.Controls.Add((Text-Label 'The optimization tool runs with administrator rights (one Windows prompt), shows its result in a window when it finishes, and preserves the existing restore-point safeguard.' 9))
 $systemBody.Controls.Add((Text-Label 'Portable tools and inventory' 15 $true))
 $toolsRow=Panel-Flow; $systemBody.Controls.Add($toolsRow)
 [void](Btn $toolsRow 'Portable apps folder' { Open-Local (Join-Path (Split-Path -Parent (Get-PccSettings).DevRoot) 'Software\Portable') } $false)
@@ -692,21 +687,15 @@ function Start-CatalogScript([string]$id){
     if(-not $s){ throw "Unknown script: $id" }
     if($null -ne $script:task){ throw 'Another operation is already running.' }
     $lines=@($s.Description,'',"Command: $($s.Command)")
-    if($s.Admin){ $lines+=@('','This needs administrator rights. Windows asks for permission (one UAC prompt) and opens a separate console; close it when it finishes.') }
-    $lines+=$(if($s.Risk -eq 'Changes'){ @('','This changes something on your PC.') }else{ @('','This only reads information (it may save a report under Logs\Scripts).') })
+    if($s.Admin){ $lines+=@('','This needs administrator rights. Windows asks for permission (one UAC prompt) and the script runs hidden. Its output appears in Activity while it runs and in a results window when it finishes.') }
+    $lines+=$(if($s.Risk -eq 'Changes'){ @('','This changes something on your PC.') }else{ @('','This only reads information (reports open in the results window).') })
     if($s.Risk -eq 'Changes' -or $s.Admin){ if(-not (Ask ($s.Name+"`r`n`r`n"+($lines -join "`r`n")+"`r`n`r`nRun it now?"))){ return } }
     $runner=Quote-PS (Join-Path $engine 'Run-Script.ps1')
+    Add-ScriptHistory $s.Id
     if($s.Admin){
-        $command='& '+$runner+' -Id '+(Quote-PS $s.Id)+' -Transcript; Write-Host ""; Read-Host "Review the output, then press Enter to close"'
-        $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-        try{ $proc=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand',$encoded) -Verb RunAs -PassThru }
-        catch{ Alert 'Windows did not grant administrator rights, so nothing was run.'; return }
-        Add-ScriptHistory $s.Id
-        $script:task=[pscustomobject]@{Process=$proc;Label="$($s.Name) (administrator console)";Output='';Error='';Folder=(Get-ScriptsLogDir);Elevated=$true}
-        Set-Busy $true; $status.Text="$($s.Name): administrator console opened"; $tabs.SelectedTab=$activityTab; $activity.Text='Review the elevated console. A copy of its output is saved in Logs\Scripts.'
+        [void](Start-ElevatedTask $s.Name ('& '+$runner+' -Id '+(Quote-PS $s.Id)))
     } else {
-        $script:pendingScriptId=$s.Id
-        Start-Task $s.Name ('& '+$runner+' -Id '+(Quote-PS $s.Id)) { param($folder) Add-ScriptHistory $script:pendingScriptId; Update-ScriptTips }
+        Start-Task $s.Name ('& '+$runner+' -Id '+(Quote-PS $s.Id)) { param($folder) Update-ScriptTips } '' $false $true
     }
 }
 $script:scriptTip=New-Object Windows.Forms.ToolTip; $script:scriptTip.AutoPopDelay=20000; $script:scriptTip.InitialDelay=300
@@ -801,7 +790,7 @@ $wifiRow2.Controls.Add((Text-Label 'Selected saved network' 10 $true))
 $wifiRow3=Panel-Flow; $wifiBar.Controls.Add($wifiRow3)
 $wifiRow3.Controls.Add((Text-Label 'Fixes' 10 $true))
 foreach($fid in @('flush-dns','renew-ip','restart-wifi','reset-netstack','wlan-report')){ $fs=Get-ScriptById $fid; $fb=Btn $wifiRow3 $fs.Name ([scriptblock]::Create("Start-CatalogScript '$fid'")); $script:scriptTip.SetToolTip($fb,$fs.Description) }
-[void](Btn $wifiRow3 'Signal history file' { $p=Get-WifiHistoryPath; if(Test-Path -LiteralPath $p){ Invoke-Item -LiteralPath $p } else { Alert 'No history yet. Run Connection quality while connected to Wi-Fi; each test adds one line.' } } $false)
+[void](Btn $wifiRow3 'Signal history file' { $p=Get-WifiHistoryPath; if(Test-Path -LiteralPath $p){ Show-ResultViewer 'Wi-Fi signal history' (ConvertTo-ViewText (Get-Content -LiteralPath $p -Raw)) '' '' } else { Alert 'No history yet. Run Connection quality while connected to Wi-Fi; each test adds one line.' } } $false)
 $wifiVerdict=Text-Label 'Click "Current connection" for a plain-language summary. Everything above the Fixes row only reads; fixes ask first.' 11 $true
 $wifiVerdict.MaximumSize=New-Object Drawing.Size(1000,0); $wifiBar.Controls.Add($wifiVerdict)
 $wifiGrid=Grid-New; Tab-Layout $wifiTab $wifiGrid $wifiBar
@@ -892,7 +881,7 @@ $lookCard.Tag.Body.Controls.Add($lookButtons)
 $maintCard=New-SettingsCard 'Maintenance' 'Shortcuts, old storage checks, history import and a self-test of this application.' 190
 $maintButtons=Panel-Flow; $maintButtons.Dock='Top'; $maintButtons.Padding=New-Object Windows.Forms.Padding(0)
 [void](Btn $maintButtons 'Create desktop shortcut' { New-Shortcut } $false)
-[void](Btn $maintButtons 'Import old D: history' { Start-Task 'Import previous history' ('& '+(Quote-PS (Join-Path $PSScriptRoot 'Import-History.ps1'))) })
+[void](Btn $maintButtons 'Import old D: history' { Start-Task 'Import previous history' ('& '+(Quote-PS (Join-Path $PSScriptRoot 'Import-History.ps1'))) $null '' $false $true })
 [void](Btn $maintButtons 'Run self-test' { Start-SelfTest })
 [void](Btn $maintButtons 'Open logs' { Open-Local (Join-Path $root 'Logs') } $false)
 [void](Btn $maintButtons 'Open configuration' { Open-Local (Join-Path $root 'Configuration') } $false)
@@ -1038,7 +1027,7 @@ function Show-SetupWizard([bool]$firstRun=$true) {
 function Start-SelfTest {
     $runner=Join-Path $PSScriptRoot 'Tests\Run-Tests.ps1'
     if(-not (Test-Path -LiteralPath $runner)){throw 'Tests are not included in this installation.'}
-    Start-Task 'Self-test (automated tests, temporary folders only)' ('& '+(Quote-PS $runner)+'; if($LASTEXITCODE -ne 0){throw "Some tests failed."}')
+    Start-Task 'Self-test (automated tests, temporary folders only)' ('& '+(Quote-PS $runner)+'; if($LASTEXITCODE -ne 0){throw "Some tests failed."}') $null '' $false $true
 }
 function Switch-Theme([string]$name=''){
     if(-not $name){ $name=if($script:ThemeName -eq 'Dark'){'Light'}else{'Dark'} }
@@ -1071,7 +1060,7 @@ function Invalidate-Charts { foreach($c in @($donutChart,$lineChart,$barsChart,$
 function Run-Audit([bool]$localOnly=$false) {
     $cmd='& '+(Quote-PS (Join-Path $engine 'Audit-PC.ps1'))
     if($localOnly){$cmd+=' -LocalOnly'}
-    Start-Task $(if($localOnly){'Storage audit (C: only)'}else{'Storage audit'}) $cmd $null 'The cancelled audit is kept as Incomplete and is never used as a baseline or comparison.' $true
+    Start-Task $(if($localOnly){'Storage audit (C: only)'}else{'Storage audit'}) $cmd { param($f) try{ Open-Latest }catch{} } 'The cancelled audit is kept as Incomplete and is never used as a baseline or comparison.' $true
 }
 function Get-AuditRuns {
     $path=Join-Path $root 'Logs\Audits'
@@ -1107,7 +1096,7 @@ function Get-AuditDisplay($report) {
 function Open-Latest {
     $latest=Get-CompletedAudits | Select-Object -First 1
     if(-not $latest){throw 'Run a storage check first (click Check storage now).'}
-    Open-Local (Join-Path $latest.FullName 'Report.html')
+    Show-HtmlReport 'Storage check report' (Join-Path $latest.FullName 'Report.html')
 }
 function Select-Comparison([bool]$baseline) {
     if($script:reports.Count -lt 2){throw 'You need at least two storage checks to compare. Run another check first.'}
@@ -1294,7 +1283,7 @@ function Refresh-Apps {
 function Package-Search {
     $q=$package.Text.Trim()
     if($q -notmatch '^[\w .+-]{2,60}$'){ throw 'Type part of an app name (2 to 60 letters or numbers), for example: firefox' }
-    Start-Task "Search apps: $q" ('& winget.exe search '+(Quote-PS $q)+' --source winget --disable-interactivity; if($LASTEXITCODE -ne 0){throw "No result or search failed (winget exit code $LASTEXITCODE)."}')
+    Start-Task "Search apps: $q" ('& winget.exe search '+(Quote-PS $q)+' --source winget --disable-interactivity; if($LASTEXITCODE -ne 0){throw "No result or search failed (winget exit code $LASTEXITCODE)."}') $null '' $false $true
 }
 function Refresh-Cleanup {
     $latest=Get-CompletedAudits | Select-Object -First 1
@@ -1634,6 +1623,64 @@ function Show-TextDialog([string]$title,[string]$text,[string]$okText='',[string
         [pscustomobject]@{OK=($res -eq [Windows.Forms.DialogResult]::OK);Checked=$(if($check){$check.Checked}else{$false})}
     }finally{$d.Dispose()}
 }
+# ---- In-app results: every report or result shows here when a run finishes ----
+function ConvertTo-ViewText([string]$t){ if(-not $t){ return '' }; (($t -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]','') -replace "`r?`n","`r`n") }
+# A script prints "Report: <path>.html" when it wrote an HTML report; the viewer then shows it inside the app.
+function Get-ReportPath([string]$text){
+    $m=[regex]::Match($text,'(?im)^Report:\s*(.+?\.html?)\s*$')
+    if($m.Success -and (Test-Path -LiteralPath $m.Groups[1].Value -PathType Leaf)){ return $m.Groups[1].Value }
+    ''
+}
+function Read-SharedText([string]$path){
+    try{
+        $fs=New-Object IO.FileStream($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+        try{ $sr=New-Object IO.StreamReader($fs,[Text.Encoding]::UTF8); $sr.ReadToEnd() } finally { $fs.Dispose() }
+    }catch{ '' }
+}
+function Show-ResultViewer([string]$title,[string]$text,[string]$htmlPath='',[string]$verdict=''){
+    $d=New-Object Windows.Forms.Form; $d.Text=$title; $d.Size=New-Object Drawing.Size(1040,720); $d.StartPosition='CenterParent'; $d.Font=$font; $d.MinimizeBox=$false
+    $box=New-Object Windows.Forms.TextBox; $box.Multiline=$true; $box.ReadOnly=$true; $box.ScrollBars='Both'; $box.WordWrap=$false; $box.Dock='Fill'; $box.Font=New-Object Drawing.Font('Consolas',10); $box.BackColor=[Drawing.Color]::White
+    $box.Text=$(if($text){$text}else{'(The run produced no text output.)'}); $box.SelectionStart=0; $box.SelectionLength=0
+    $web=$null
+    if($htmlPath -and (Test-Path -LiteralPath $htmlPath -PathType Leaf)){
+        $web=New-Object Windows.Forms.WebBrowser; $web.Dock='Fill'; $web.ScriptErrorsSuppressed=$true
+        $web.Navigate((New-Object Uri $htmlPath).AbsoluteUri); $box.Visible=$false
+    }
+    $bar=Panel-Flow; $bar.Dock='Bottom'
+    if($web){
+        $tg=New-Object Windows.Forms.Button; $tg.Text='Show text output'; $tg.AutoSize=$true; $tg.MinimumSize=New-Object Drawing.Size(160,34)
+        $tg.Add_Click({ if($web.Visible){ $web.Visible=$false; $box.Visible=$true; $tg.Text='Show report' } else { $box.Visible=$false; $web.Visible=$true; $tg.Text='Show text output' } }.GetNewClosure())
+        $bar.Controls.Add($tg)
+    }
+    $cp=New-Object Windows.Forms.Button; $cp.Text='Copy text'; $cp.AutoSize=$true; $cp.MinimumSize=New-Object Drawing.Size(120,34)
+    $cp.Add_Click({ try{ [Windows.Forms.Clipboard]::SetText($box.Text) }catch{} }.GetNewClosure()); $bar.Controls.Add($cp)
+    $cl=New-Object Windows.Forms.Button; $cl.Text='Close'; $cl.AutoSize=$true; $cl.MinimumSize=New-Object Drawing.Size(110,34); $cl.DialogResult='Cancel'; $bar.Controls.Add($cl); $d.CancelButton=$cl; $cl.Name='primary'
+    if($web){ $d.Controls.Add($web) }
+    $d.Controls.Add($box)
+    if($verdict){ $hd=New-Object Windows.Forms.Label; $hd.Text=$verdict; $hd.Dock='Top'; $hd.Height=36; $hd.TextAlign='MiddleLeft'; $hd.Padding=New-Object Windows.Forms.Padding(10,0,0,0); $hd.Font=New-Object Drawing.Font('Segoe UI Semibold',11); $d.Controls.Add($hd) }
+    $d.Controls.Add($bar)
+    Apply-Theme $d
+    try{ [void](Show-Styled $d) } finally { if($web){ $web.Dispose() }; $d.Dispose() }
+}
+function Show-HtmlReport([string]$title,[string]$path){
+    if(-not (Test-Path -LiteralPath $path -PathType Leaf)){ throw "Report not found: $path" }
+    Show-ResultViewer $title "This report is shown above. Saved at:`r`n$path" $path ''
+}
+# Administrator tasks: a hidden elevated PowerShell writes its output to a file; the app tails it into Activity
+# and shows the finished result in the viewer. One UAC prompt, no console window.
+function Start-ElevatedTask([string]$label,[string]$innerCommand){
+    Require-Drive
+    if($null -ne $script:task){ throw 'Another operation is already running.' }
+    $dir=New-RunFolder (Join-Path $root 'Logs\Dashboard') 'Task'
+    $out=Join-Path $dir 'Output.txt'; $mk=Join-Path $dir 'ElevatedResult.txt'
+    $command='$ErrorActionPreference=''Stop''; try { '+$innerCommand+' *>&1 | Out-File -LiteralPath '+(Quote-PS $out)+' -Encoding UTF8 -Width 200; Set-Content -LiteralPath '+(Quote-PS $mk)+' -Value OK } catch { ($_ | Out-String) | Out-File -LiteralPath '+(Quote-PS $out)+' -Append -Encoding UTF8; Set-Content -LiteralPath '+(Quote-PS $mk)+' -Value FAIL }'
+    $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    try{ $proc=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-EncodedCommand',$encoded) -Verb RunAs -PassThru }
+    catch{ Alert 'Windows did not grant administrator rights, so nothing was run.'; return $false }
+    $script:task=[pscustomobject]@{Process=$proc;Label=$label;Output='';Error='';Folder=$dir;Elevated=$true;Completion=$null;OnSuccess=$null;Cancelled=$false;CancelWarning='';ShowResult=$true;OutFile=$out;Marker=$mk}
+    Set-Busy $true; $status.Text="Running: $label (administrator)"; $tabs.SelectedTab=$activityTab; $activity.Text="Running $label with administrator rights. The result appears here and in a results window when it finishes."
+    $true
+}
 function Format-Preflight($pre){
     $l=New-Object 'System.Collections.Generic.List[string]'
     $l.Add("Project:      $($pre.ProjectPath)"); $l.Add("Archive to:   $($pre.ArchivePath)")
@@ -1768,7 +1815,7 @@ function Start-ProjectRestore {
 }
 function Start-ArchiveVerify {
     $m=Selected-Archive
-    Start-Task "Verify archive $($m.ProjectName) (read-only)" (PM-Command ('-Action Verify -ArchiveId '+(Quote-PS $m.Id))) $null '' $true
+    Start-Task "Verify archive $($m.ProjectName) (read-only)" (PM-Command ('-Action Verify -ArchiveId '+(Quote-PS $m.Id))) $null '' $true $true
 }
 function New-ProjectFolder {
     $d=New-Object Windows.Forms.Form; $d.Text='New local project folder'; $d.Size=New-Object Drawing.Size(580,160); $d.StartPosition='CenterParent'
@@ -1790,7 +1837,7 @@ function Restore-ProjectDependencies {
     elseif((& $has 'package-lock.json') -and (& $has 'package.json')){$cmd='& npm.cmd ci';$tool='npm ci (replaces node_modules)'}
     else{throw 'No supported lockfile at project root. Supported: uv.lock, pnpm-lock.yaml or package-lock.json. Yarn/Bun/other projects: use their documented commands.'}
     if(-not (Ask "Run $tool in $p ? This can download packages, modify the local environment and execute package build/install scripts. Proceed only for trusted projects.")){return}
-    Start-Task "Restore dependencies: $p" ('Set-Location -LiteralPath '+(Quote-PS $p)+'; '+$cmd+'; if($LASTEXITCODE -ne 0){throw "Dependency restore failed: $LASTEXITCODE"}')
+    Start-Task "Restore dependencies: $p" ('Set-Location -LiteralPath '+(Quote-PS $p)+'; '+$cmd+'; if($LASTEXITCODE -ne 0){throw "Dependency restore failed: $LASTEXITCODE"}') $null '' $false $true
 }
 function Refresh-DevTools {
     $rows=@(foreach($n in @('git.exe','code.cmd','uv.exe','python.exe','node.exe','npm.cmd','pnpm.cmd','gh.exe','pwsh.exe','wsl.exe','docker.exe')){
@@ -1834,7 +1881,7 @@ function Get-PackageId {
 }
 function Package-Details {
     $id=Get-PackageId
-    Start-Task "Package details: $id" ('& winget.exe show --id '+(Quote-PS $id)+' --exact --source winget --disable-interactivity; if($LASTEXITCODE -ne 0){throw "Winget show failed: $LASTEXITCODE"}')
+    Start-Task "Package details: $id" ('& winget.exe show --id '+(Quote-PS $id)+' --exact --source winget --disable-interactivity; if($LASTEXITCODE -ne 0){throw "Winget show failed: $LASTEXITCODE"}') $null '' $false $true
 }
 # Uninstall the program selected in the "Installed on this PC" list (no need to know its winget ID).
 $script:uninstallSource='id'
@@ -1848,7 +1895,7 @@ function Uninstall-SelectedApp {
     $depWarn=Get-UninstallDependencyWarning '' $(if($app.Count){$app[0]}else{[pscustomobject]@{Name=$name;Location=[string]$c['Location'].Value}})
     if(-not (Ask "Uninstall $name $ver ?`r`n`r`n${depWarn}The operation will be tracked. The program's own uninstaller runs through winget; a window or UAC prompt may need your attention. Uninstalling may leave user data behind.")){return}
     $cmd='& '+(Quote-PS (Join-Path $engine 'Install-Tracked.ps1'))+' -Name '+(Quote-PS $name)+' -Action uninstall -Apply -DashboardConfirmed'
-    Start-Task "uninstall $name" $cmd
+    Start-Task "uninstall $name" $cmd $null '' $false $true
 }
 function Package-Action([string]$action) {
     if($action -eq 'uninstall' -and $script:uninstallSource -eq 'row' -and $softwareGrid.SelectedRows.Count -eq 1){ Uninstall-SelectedApp; return }
@@ -1861,7 +1908,7 @@ function Package-Action([string]$action) {
     if(-not (Ask "${action} package ${id}?`r`n`r`n${depWarn}The operation will be tracked. Installer agreements and UAC prompts may require your attention. Uninstalling may leave user data behind.")){return}
     $cmd='& '+(Quote-PS (Join-Path $engine 'Install-Tracked.ps1'))+' -Id '+(Quote-PS $id)+' -Action '+(Quote-PS $action)+' -Apply -DashboardConfirmed'
     if($loc){$cmd+=' -Location '+(Quote-PS $loc)}
-    Start-Task "$action $id" $cmd
+    Start-Task "$action $id" $cmd $null '' $false $true
 }
 function Selected-Candidate {
     if($cleanupGrid.SelectedRows.Count -ne 1){throw 'Select one candidate row first.'}
@@ -2101,7 +2148,7 @@ function Get-UninstallDependencyWarning([string]$id,$app=$null) {
             Write-CheckCache 'Dependencies' $rows @{ ExternalIncluded=$false }
             $script:depRows=$rows; $script:depTime=Get-Date; $script:depExternal=$false
         }
-        $apps=if($app){ @($app) }else{ @(Find-AppsForPackageId $script:appCache $id) }
+        $apps=@(if($app){ $app }else{ Find-AppsForPackageId $script:appCache $id })
         if(-not $apps.Count){ return "(This ID could not be matched to an installed program, so project use was not checked.)`r`n`r`n" }
         $users=@(foreach($a in $apps){ Get-AppUsers $script:depRows ([string]$a.Name) ([string]$a.Location) })
         if($users.Count){
@@ -2266,7 +2313,7 @@ function Cleanup-Action([bool]$apply){
     if($apply -and -not (Ask "Permanently delete this project dependency directory?`r`n`r`n$path`r`n`r`nThis bypasses the Recycle Bin. Close related apps and ensure your dependencies can be rebuilt and any unique files are backed up. The engine will revalidate the path.")){return}
     $cmd='& '+(Quote-PS (Join-Path $engine 'Cleanup-PC.ps1'))+' -Path '+(Quote-PS $path)
     if($apply){$cmd+=' -Apply -Confirm:$false -DashboardConfirmed'}
-    Start-Task $(if($apply){'Cleanup deletion'}else{'Cleanup preview'}) $cmd
+    Start-Task $(if($apply){'Cleanup deletion'}else{'Cleanup preview'}) $cmd $null '' $false $true
 }
 # ---- Help & Documentation ------------------------------------------------
 $script:helpSections=@(); $script:helpShown=@(); $script:helpCurrent=$null
@@ -2399,11 +2446,18 @@ $timer.Add_Tick({
             $last=@(($message -split "`r?`n") | Where-Object { $_ -match '\S' } | Select-Object -Last 1)
             $tail=if($last.Count){ ' -  '+(($last[0] -replace '^\d\d:\d\d:\d\d\s+','').Trim()) }else{''}
             if(-not $t.Process.HasExited){ $status.Text="Running: $($t.Label)$tail" }
+        } elseif($t.OutFile){
+            $live=ConvertTo-ViewText (Read-SharedText $t.OutFile)
+            if($live -and $activity.Text -ne $live){ $activity.Text=$live; $activity.SelectionStart=$activity.TextLength; $activity.ScrollToCaret() }
         }
         if($t.Process.HasExited){
             $code=$null; $outcome=$null
             if($t.Elevated){
-                $result='Console closed. Review its original output and optimization logs to verify success.'
+                $message=ConvertTo-ViewText (Read-SharedText $t.OutFile)
+                $mark=if(Test-Path -LiteralPath $t.Marker){ (Get-Content -LiteralPath $t.Marker -Raw).Trim() }else{ '' }
+                $outcome=[pscustomobject]@{Outcome=$(switch($mark){'OK'{'Succeeded'}'FAIL'{'Failed'}default{'Unverified'}})}
+                $activity.Text=$message
+                $result=switch($outcome.Outcome){'Succeeded'{'SUCCEEDED (the administrator run finished without errors).'}'Failed'{'FAILED. Review the output above.'}default{'The administrator run ended without a result marker (it may have been closed). Review the output above before retrying.'}}
             }else{
                 try { $t.Process.WaitForExit(); $code=$t.Process.ExitCode } catch { }
                 # Read final output after the child has exited, not just the last timer tick.
@@ -2425,11 +2479,14 @@ $timer.Add_Tick({
             $short=switch($kind){'Succeeded'{"Done: $($t.Label)"}'Failed'{"Failed: $($t.Label)"}'Cancelled'{"Cancelled: $($t.Label)"}'Unverified'{"Could not verify: $($t.Label)"}default{$result}}
             Set-Status $short $(switch($kind){'Succeeded'{'good'}'Failed'{'bad'}'Unverified'{'warn'}'Cancelled'{'warn'}default{''}})
             # Problems must never go unnoticed while the user is on another page.
-            if($kind -in @('Failed','Unverified') -and $tabs.SelectedTab -ne $activityTab){
+            if($kind -in @('Failed','Unverified') -and $tabs.SelectedTab -ne $activityTab -and -not $t.ShowResult){
                 if(Ask "$short`r`n`r`n$result`r`n`r`nShow the details now?"){ $tabs.SelectedTab=$activityTab }
             }
             if($kind -eq 'Succeeded' -and $t.OnSuccess){
                 try{ & $t.OnSuccess $t.Folder }catch{ Alert $_.Exception.Message }
+            }
+            if($t.ShowResult -and $kind -ne 'Cancelled'){
+                try{ Show-ResultViewer $t.Label (ConvertTo-ViewText $message) (Get-ReportPath $message) $short }catch{ Alert $_.Exception.Message }
             }
         }
     }catch{$status.Text="Activity monitor: $($_.Exception.Message)"}
@@ -2508,12 +2565,13 @@ if($env:PCC_SMOKE_RESULT){
         try{ $tabs.SelectedTab=$scriptsTab; [Windows.Forms.Application]::DoEvents(); $all=$script:scriptItems.Count; $scriptsFilter.Text='dns'; $vis=@($script:scriptItems.ToArray() | Where-Object { $_.Button.Visible }).Count; $scriptsFilter.Text=''; $back=@($script:scriptItems.ToArray() | Where-Object { $_.Button.Visible }).Count; $lines.Add("SCRIPTS OK buttons=$all filtered=$vis restored=$back"); if($all -lt 20 -or $vis -lt 1 -or $back -ne $all){ $lines.Add('SCRIPTS FAIL button counts') } }catch{ $lines.Add("SCRIPTS FAIL $($_.Exception.Message)") }
         try{ $tabs.SelectedTab=$wifiTab; [Windows.Forms.Application]::DoEvents(); Fill-Grid $wifiGrid @([pscustomobject]@{Network='Home';Status='OK';Note='x'}) @('Network','Status','Note'); $wifiGrid.Rows[0].Selected=$true; $lines.Add("WIFI OK rows=$($wifiGrid.Rows.Count) verdict=$($wifiVerdict.Text.Length) chars"); $tabs.SelectedTab=$homeTab }catch{ $lines.Add("WIFI FAIL $($_.Exception.Message)") }
         try{ $tabs.SelectedTab=$wifiTab; [Windows.Forms.Application]::DoEvents(); foreach($n in 1..12){ Add-SignalSample $script:wifiSamples @{X=(Get-Date).AddSeconds($n*2);Y=[double](40+$n*3)} 90 }; Set-ChartData $wifiChart @{Series=@(@{Name='Signal %';Points=$script:wifiSamples.ToArray()});Unit='Signal %';MinY=0;MaxY=100;TimeFormat='HH:mm:ss'}; [Windows.Forms.Application]::DoEvents(); Set-WifiLive $true; $lines.Add("LIVE OK samples=$($script:wifiSamples.Count) live=$($script:wifiLive) title=$($script:wifiChartTitle.Text)"); Set-WifiLive $false; $script:wifiSamples.Clear(); $tabs.SelectedTab=$homeTab }catch{ $lines.Add("LIVE FAIL $($_.Exception.Message)") }
+        try{ $tmp=Join-Path $env:TEMP 'pcc-smoke-report.html'; Set-Content -LiteralPath $tmp -Value '<html><body><h1>Smoke</h1></body></html>'; $rp=Get-ReportPath "x`r`nReport: $tmp"; $vt=ConvertTo-ViewText ("a"+[char]0+"b`nc"); $lines.Add("VIEWER OK reportPath=$($rp -eq $tmp) text=[$($vt -replace "`r`n",'|')] none=[$(Get-ReportPath 'Report: C:\nope.html')]"); if($rp -ne $tmp -or $vt -ne "ab`r`nc"){ $lines.Add('VIEWER FAIL') }; $script:smokeHtml=$tmp }catch{ $lines.Add("VIEWER FAIL $($_.Exception.Message)") }
         if($env:PCC_SMOKE_DIALOG_DIR){
             # Test hook: show each dialog, capture it after a moment, close it with Cancel (nothing is changed).
             $script:dlgTimer=New-Object Windows.Forms.Timer; $script:dlgTimer.Interval=700
             $script:dlgTimer.Add_Tick({ foreach($f in @([Windows.Forms.Application]::OpenForms)){ if($f -ne $form -and $f.Visible){ try{ $bmp=New-Object Drawing.Bitmap $f.Width,$f.Height; $f.DrawToBitmap($bmp,(New-Object Drawing.Rectangle(0,0,$f.Width,$f.Height))); $bmp.Save((Join-Path $env:PCC_SMOKE_DIALOG_DIR (($f.Text -replace '[^A-Za-z]','')+'.png')),[Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose() }catch{}; $f.DialogResult='Cancel'; $f.Close() } } })
             $script:dlgTimer.Start()
-            foreach($fn in @('Show-DuplicateOptions','Show-ScheduleDialog','(Show-KeepRuleDialog @("C:\Users"))')){ try{ if($fn -like 'Show-*'){ [void](& $fn) } else { [void](Invoke-Expression $fn) }; $lines.Add("DIALOG OK $fn") }catch{ $lines.Add("DIALOG FAIL $fn $($_.Exception.Message)") } }
+            foreach($fn in @('Show-DuplicateOptions','Show-ScheduleDialog','(Show-KeepRuleDialog @("C:\Users"))','(Show-ResultViewer ''Smoke text result'' ("line one"+[char]13+[char]10+"line two") '''' ''SUCCEEDED'')','(Show-ResultViewer ''Smoke html report'' ''text'' $script:smokeHtml '''')')){ try{ if($fn -like 'Show-*'){ [void](& $fn) } else { [void](Invoke-Expression $fn) }; $lines.Add("DIALOG OK $fn") }catch{ $lines.Add("DIALOG FAIL $fn $($_.Exception.Message)") } }
             $script:dlgTimer.Stop()
         }
         if($env:PCC_SMOKE_WIZARD_SHOT){ try{ Show-SetupWizard $false; $lines.Add("WIZARD OK shot=$(Test-Path -LiteralPath $env:PCC_SMOKE_WIZARD_SHOT)") }catch{ $lines.Add("WIZARD FAIL $($_.Exception.Message)") } }

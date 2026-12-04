@@ -80,7 +80,7 @@ switch ($Action) {
             try { [void](Resolve-DnsName $d -Type A -DnsOnly -ErrorAction Stop); $ms = $sw.Elapsed.TotalMilliseconds; $rows.Add([pscustomobject]@{ Target = "DNS lookup $d"; Status = $(if ($ms -ge 300) { 'Warning' } else { 'OK' }); AvgMs = [math]::Round($ms, 1); JitterMs = ''; MaxMs = ''; LossPct = '' }) }
             catch { $rows.Add([pscustomobject]@{ Target = "DNS lookup $d"; Status = 'Attention'; AvgMs = ''; JitterMs = ''; MaxMs = ''; LossPct = 'failed' }); $worst = 'Attention' }
         }
-        $if = @(Get-Interfaces) | Select-Object -First 1
+        $if = $null; try { $if = @(Get-Interfaces) | Select-Object -First 1 } catch { Write-Host '(Signal history not updated: Windows is not giving Wi-Fi details.)' }
         if ($if -and $if.Ssid) { try { Add-WifiHistory $if (Get-PingStats $times[$targets[$targets.Count - 1].Name].ToArray()) } catch {} }
         $r0 = $rows[0]
         $verdict = switch ($worst) {

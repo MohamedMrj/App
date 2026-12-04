@@ -3,7 +3,7 @@
 # A fixed allowlist: the dashboard passes only an Id, never text that becomes a command.
 # Risk: ReadOnly (changes nothing on the PC; may write a report under Logs\Scripts)
 #       Changes  (changes something; always confirmed first)
-# Admin: needs an elevated console (one UAC prompt for that script only).
+# Admin: needs an elevated, hidden PowerShell (one UAC prompt for that script only; the dashboard reads its output back).
 # Nothing here touches Defender settings, the firewall, Windows Update or the registry.
 # ASCII-only on purpose.
 
@@ -36,7 +36,6 @@ function New-ScriptItem([string]$Id, [string]$Group, [string]$Name, [string]$Ris
 
 function Get-ScriptCatalog {
     $c = New-Object 'System.Collections.Generic.List[object]'
-    $dir = { Get-ScriptsLogDir }
 
     # ---- Repair (administrator) ------------------------------------------------
     $c.Add((New-ScriptItem 'sfc' 'Repair' 'Check system files (SFC)' 'Changes' $true 'Scans protected Windows files and repairs damaged ones from the local cache. Takes 5-15 minutes.' 'sfc /scannow' {
@@ -97,11 +96,11 @@ function Get-ScriptCatalog {
         }
         Show-Table $rows }))
     $c.Add((New-ScriptItem 'battery-report' 'Health reports' 'Battery report' 'ReadOnly' $false 'Creates an HTML battery report (capacity history, cycles, usage) and opens its folder. Laptops only.' 'powercfg /batteryreport' {
-        $o = Join-Path (& $dir) 'battery-report.html'
+        $o = Join-Path (Get-ScriptsLogDir) 'battery-report.html'
         Invoke-Native 'powercfg.exe' @('/batteryreport', '/output', $o)
         Write-Host ("Report: " + $o) }))
     $c.Add((New-ScriptItem 'energy-report' 'Health reports' 'Energy and sleep diagnostics' 'ReadOnly' $true 'Observes the PC for 15 seconds and writes an HTML report of power problems (devices that block sleep, bad settings).' 'powercfg /energy /duration 15' {
-        $o = Join-Path (& $dir) 'energy-report.html'
+        $o = Join-Path (Get-ScriptsLogDir) 'energy-report.html'
         Invoke-Native 'powercfg.exe' @('/energy', '/duration', '15', '/output', $o)
         Write-Host ("Report: " + $o) }))
     $c.Add((New-ScriptItem 'crash-history' 'Health reports' 'Crash and blue-screen history' 'ReadOnly' $false 'Blue screens (BugCheck) and unexpected shutdowns (Kernel-Power 41) in the last 30 days.' 'Get-WinEvent (System log)' {
@@ -166,7 +165,7 @@ function Get-ScriptCatalog {
         $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
         $a = @(Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and -not $_.SystemComponent } |
             Sort-Object DisplayName | Select-Object @{ n = 'Name'; e = { $_.DisplayName } }, @{ n = 'Version'; e = { $_.DisplayVersion } }, Publisher, @{ n = 'SizeMB'; e = { [math]::Round([double]$_.EstimatedSize / 1024, 1) } })
-        $o = Join-Path (& $dir) ('Programs-' + (Get-Date -Format 'yyyyMMdd-HHmm') + '.csv')
+        $o = Join-Path (Get-ScriptsLogDir) ('Programs-' + (Get-Date -Format 'yyyyMMdd-HHmm') + '.csv')
         $a | Export-Csv -LiteralPath $o -NoTypeInformation -Encoding UTF8
         Write-Host ("{0} programs written to {1}" -f $a.Count, $o) }))
 

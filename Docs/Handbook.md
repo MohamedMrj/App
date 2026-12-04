@@ -206,9 +206,9 @@ A *Cache* entry is a downloaded copy kept by a package manager. It is not necess
 |---|---|
 | none | Only reads information. It may save a report in `Logs\Scripts` |
 | `!` | Changes something on your PC. A confirmation shows the description and the exact command first |
-| `A` | Needs administrator rights. After you confirm, Windows asks for permission (one UAC prompt) and a separate console opens; read its output, then press Enter to close it. A copy of the output is saved in `Logs\Scripts` |
+| `A` | Needs administrator rights. After you confirm, Windows asks for permission (one UAC prompt) and the script runs hidden. Its output streams into **Activity** and the finished result opens in a results window; nothing appears in a terminal |
 
-Normal scripts run in the background like every other task: the output appears in Activity and the status bar shows the result. The groups:
+Every script runs in the background like any other task: the output appears in Activity while it runs, and **when it finishes a results window shows the full output** (with **Copy text**). Scripts that make an HTML report (battery, energy, Wi-Fi history) show the report itself inside that window; **Show text output** switches to the text. The status bar shows the result. The groups:
 
 | Group | Buttons |
 |---|---|
@@ -286,7 +286,7 @@ Before **Remove local copy**, close VS Code, terminals, dev servers and Unity fo
 ### System and Activity
 **Health check** (System page) is read-only and needs no administrator rights. It reports disk health, Microsoft Defender and firewall state, how old the virus definitions are, when Windows last updated, whether a restart is pending, time since restart and the programs that start with Windows. Each line is OK, Warning or Attention; anything the app cannot read says Unavailable (never OK).
 
-System provides Windows shortcuts: **Installed apps**, **Storage settings**, **Windows Update**, **Startup apps**. **Preview optimization** and **Apply optimization** open an elevated console. Do not reapply optimization routinely; it was already performed. Review output and keep restore-point safeguards. **Optimization logs** opens `%LOCALAPPDATA%\WindowsOptimization`. **Portable apps folder** opens C:\Software\Portable (it pointed at D: in v1.2.0). **Original baseline inventory** opens imported records; **Dashboard files** opens the installed source folder.
+System provides Windows shortcuts: **Installed apps**, **Storage settings**, **Windows Update**, **Startup apps**. **Preview optimization** and **Apply optimization** run with administrator rights (one Windows prompt) and show their result in a results window. Do not reapply optimization routinely; it was already performed. Review output and keep restore-point safeguards. **Optimization logs** opens `%LOCALAPPDATA%\WindowsOptimization`. **Portable apps folder** opens C:\Software\Portable (it pointed at D: in v1.2.0). **Original baseline inventory** opens imported records; **Dashboard files** opens the installed source folder.
 
 Activity displays worker output; **Open task logs** opens the raw records, and **Back to overview** returns to the main screen. **Cancel operation** stops the running task and every program it started, after confirmation; the result is reported as *CANCELLED*, never as success. A cancelled audit stays *Incomplete* and is never used as a baseline. Cancelling an archive leaves C: untouched. If a job fails, read its real error and check the recorded result. Never assume a missing exit code means success. Automated tests cover the worker's success/failure/cancel handling (see TESTING.md); other buttons are not all independently runtime-tested.
 

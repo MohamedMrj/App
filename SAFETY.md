@@ -32,7 +32,7 @@ These rules are mandatory. Each one names the mechanism that enforces it.
 | Wi-Fi analysis is read-only | `Wifi.ps1` and `Wifi-Action.ps1` only read `netsh` output, ping and look up DNS. The sweep is limited to the PC's own subnet (at most a /24, never loopback or link-local) and never scans ports (a test checks the source). Saved passwords are read only after a confirmation, shown in a window and never logged; forgetting a network needs the network name typed and accepts only names that exist as saved profiles |
 | Git is read-only | `GIT_OPTIONAL_LOCKS=0` (no index refresh writes), `core.fsmonitor=false` (repository config cannot launch a helper), ownership protection left on |
 | No security weakening | Never touches Defender, firewall or updates. The execution-policy bypass applies to the dashboard's own processes only |
-| Administrator rights only when needed | Only Optimize-Windows (separate elevated console) and winget installers' own UAC prompts |
+| Administrator rights only when needed | Only Optimize-Windows and the Scripts page entries marked A (each one UAC prompt, hidden elevated PowerShell whose output is read back into the app) and winget installers' own UAC prompts |
 
 ## Known limitations
 

@@ -27,7 +27,7 @@
 | `Engine\Audit-PC.ps1` | Read-only storage audit (full, or `-LocalOnly` for C: only) |
 | `Engine\Cleanup-PC.ps1` | Guarded deletion of one regeneratable dependency folder |
 | `Engine\Install-Tracked.ps1` | Winget install/uninstall with before/after snapshots |
-| `Engine\Optimize-Windows.ps1` | One-time Windows debloat/privacy script (elevated, separate console) |
+| `Engine\Optimize-Windows.ps1` | One-time Windows debloat/privacy script (elevated, hidden; output shown in the app) |
 | `Import-History.ps1` | Copies v1.0/1.1 history from `D:\SystemManagement` |
 | `Launcher\Launcher.cs`, `Launcher\Build-Launcher.ps1` | Build `PC Control Center.exe`, a Windows-subsystem launcher with no console window. It starts powershell.exe with CreateNoWindow and reports a failed start with a dialog and a log. Build output, not committed |
 

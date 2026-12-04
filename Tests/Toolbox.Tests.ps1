@@ -198,3 +198,26 @@ Describe 'Live signal samples and optimize scripts' {
         ($src.IndexOf('Remove-Item -Recurse', [StringComparison]::OrdinalIgnoreCase)) | Should Be -1
     }
 }
+
+Describe 'Regression: scripts that write reports' {
+    . "$engine\Scripts.ps1"
+    It 'has no catalog body that depends on a variable from the catalog builder' {
+        $src = [IO.File]::ReadAllText("$engine\Scripts.ps1")
+        $src.Contains('$dir') | Should Be $false
+    }
+    It 'runs the CSV export and finds the file it announces' {
+        $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+        $out = (@(Invoke-CatalogScript 'apps-export' 6>&1 | ForEach-Object { [string]$_ }) -join "`n")
+        $m = [regex]::Match($out, 'written to (.+\.csv)')
+        $m.Success | Should Be $true
+        Test-Path -LiteralPath $m.Groups[1].Value.Trim() | Should Be $true
+    }
+    It 'every read-only script that needs no administrator rights starts without a scope error' {
+        $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+        foreach ($s in @(Get-ScriptCatalog | Where-Object { $_.Risk -eq 'ReadOnly' -and -not $_.Admin -and $_.Id -notin @('winget-upgrades', 'sysinfo', 'battery-report') })) {
+            $err = $null
+            try { [void](Invoke-CatalogScript $s.Id 6>&1) } catch { $err = $_.Exception.Message }
+            if ($err) { "$($s.Id): $err" | Should BeNullOrEmpty }
+        }
+    }
+}

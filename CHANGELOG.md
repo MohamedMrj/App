@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.1 - 4 December 2026 (results in the app, bug fixes)
+
+- **Results appear in the app when a run finishes.** A new results window (full output, **Copy text**, and the HTML report rendered inside the app for reports) opens at the end of every Scripts-page script, tool list (WSL status, uv, npm, VS Code extensions), winget search and details, install and uninstall, Restore dependencies, Verify archive, Cleanup preview, Self-test and Import history. The storage check's report (**Open report**, and automatically after a storage check) and the Wi-Fi signal history open in the same window instead of the browser or Notepad.
+- **Administrator scripts no longer open a terminal.** Scripts marked A and Preview/Apply optimization run in a hidden elevated PowerShell (still one UAC prompt). Their output streams into Activity while they run and the result opens in the results window; a result marker tells Succeeded, Failed or Unverified (closed early). A cancelled UAC prompt is reported and nothing runs.
+- **Fixed:** the uninstall warning showed an error message ("The property 'Count' cannot be found") instead of "this ID could not be matched to an installed program": an `if` that returns an empty list yields `$null`, and `.Count` throws under StrictMode.
+- **Fixed (found by running every tool on the real PC):** Battery report, Energy report and Export installed programs crashed (their code used a helper variable that was not in scope when the script ran). Connection quality threw away its whole 30-second result when Windows blocked Wi-Fi details (Location off); it now keeps the ping and DNS results and only skips the history line. 3 regression tests (258 in total), one of which starts every read-only, no-admin script.
+- The script runner no longer saves a separate transcript; the task folder under Logs\Dashboard keeps the output.
+
 ## 1.8.0 - 4 December 2026 (live signal, Optimize)
 
 - **Live signal graph** (Wi-Fi page): **Start live signal** draws your Wi-Fi signal strength every 2 seconds on a fixed 0-100% axis, with the last 90 samples (3 minutes), the current band, channel and speed, and the average, lowest and number of drops in the window. It samples only while the Wi-Fi page is open (leaving the page pauses it; nothing runs in the background) and stops with an explanation if Windows blocks Wi-Fi details (Location services off). The line chart now accepts a fixed axis and a time format.
