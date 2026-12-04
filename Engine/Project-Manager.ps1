@@ -4,17 +4,21 @@
 # Archive (copy only), RemoveSource (requires -ConfirmName), Restore.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory=$true)][ValidateSet('Scan','Preflight','Archive','Verify','RemoveSource','Restore')][string]$Action,
+    [Parameter(Mandatory=$true)][ValidateSet('Scan','Preflight','Archive','Verify','RemoveSource','Restore','DeletePlan','DeleteProject')][string]$Action,
     [string]$Path,
     [ValidatePattern('^[A-Za-z0-9_-]*$')][string]$ArchiveId,
     [switch]$ExcludeDependencies,
     [string]$ConfirmName,
+    [ValidateSet('RecycleBin','Permanent')][string]$Mode = 'RecycleBin',
+    [switch]$AcknowledgeGit,
     [string]$TargetName,
     [string]$ResultFolder
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\Common.ps1"
 . "$PSScriptRoot\Projects.ps1"
+. "$PSScriptRoot\Dependencies.ps1"
+. "$PSScriptRoot\ProjectDelete.ps1"
 $settings = Get-PccSettings
 # Write-Host (information stream), never Write-Output: engine functions return
 # objects, and pipeline output from a progress callback would corrupt them.
@@ -61,6 +65,16 @@ switch ($Action) {
         $m = Remove-ProjectSource $ArchiveId $settings $ConfirmName $progress
         Save-Result $m 'RemoveSource.json'
         & $progress "Local copy removed: $($m.SourcePath). Verified archive: $($m.ArchivePath)"
+    }
+    'DeletePlan' {
+        $plan = Get-ProjectDeletePlan $Path $settings
+        Save-Result $plan 'DeletePlan.json'
+        & $progress "Plan for $($plan.Name): $(Format-Bytes $plan.TotalBytes) in $($plan.FileCount) files. Nothing was changed."
+    }
+    'DeleteProject' {
+        $r = Remove-ProjectEntirely $Path $settings $ConfirmName $Mode -AcknowledgeGit:$AcknowledgeGit -Progress $progress
+        Save-Result $r 'DeleteProject.json'
+        & $progress "Done: $($r.Name) removed ($($r.Mode)). $($r.Note)"
     }
     'Restore' {
         $r = Invoke-ProjectRestore $ArchiveId $Path $settings $TargetName $progress

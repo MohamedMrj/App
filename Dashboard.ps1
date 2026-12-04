@@ -594,6 +594,7 @@ $projectRow.Controls.Add((Text-Label 'Selected project:' 10 $true))
 [void](Btn $projectRow 'Details' { Show-ProjectDetails } $false)
 [void](Btn $projectRow 'Restore dependencies' { Restore-ProjectDependencies })
 [void](Btn $projectRow 'What projects depend on' { $tabs.SelectedTab=$devToolsTab; Start-DependencyScan })
+$deleteProjectBtn=Btn $projectRow 'Delete project...' { Start-DeleteProject }; Set-ButtonRole $deleteProjectBtn 'danger'
 $projectRow2=Panel-Flow; $projectsBar.Controls.Add($projectRow2)
 $projectRow2.Controls.Add((Text-Label 'External drive:' 10 $true))
 [void](Btn $projectRow2 'Archive to external drive...' { Start-ArchivePreflight })
@@ -1517,6 +1518,54 @@ function Start-RemoveSource {
         param($f) Alert 'Local copy removed after full verification. The archive remains on the external drive.'
     } 'Cancelling during verification is safe. Cancelling during deletion leaves a partially deleted C: folder; the verified archive is unaffected.' $true
 }
+# ---- Delete a whole project from this PC (preview, typed name, Recycle Bin by default) ----
+function Format-DeletePlan($plan){
+    $l=New-Object 'System.Collections.Generic.List[string]'
+    $l.Add("Project:  $($plan.Path)")
+    $l.Add("Size:     $(Format-Bytes ([long]$plan.TotalBytes)) in $($plan.FileCount) files")
+    $l.Add("          Source and project files: $(Format-Bytes ([long]$plan.SourceBytes))")
+    $l.Add("          Dependencies / generated (.venv, node_modules ...): $(Format-Bytes ([long]$plan.GeneratedBytes))")
+    $l.Add("          Git history (.git): $(Format-Bytes ([long]$plan.GitBytes))")
+    $l.Add("Git:      $($plan.GitState)")
+    $l.Add("Backup:   $($plan.ArchiveInfo)")
+    $l.Add('')
+    $l.Add('THIS WILL BE DELETED: the whole project folder above, including its own .venv, node_modules and Git history.')
+    $l.Add('NOT touched: anything outside that folder.')
+    if(@($plan.Keeps).Count){ $l.Add(''); $l.Add('Shared tools that stay on this PC:'); foreach($k in @($plan.Keeps)){ $l.Add("  - $k") } }
+    if(@($plan.Warnings).Count){ $l.Add(''); $l.Add('Please review:'); foreach($w in @($plan.Warnings)){ $l.Add("  ! $w") } }
+    if(@($plan.Blockers).Count){ $l.Add(''); $l.Add('CANNOT DELETE:'); foreach($b in @($plan.Blockers)){ $l.Add("  x $b") } }
+    $l.Add('')
+    $l.Add('Recycle Bin (default): you can restore it from there. If Windows says it is too large for the Recycle Bin, it asks whether to delete permanently; answer No to keep it.')
+    $l.Add('Permanent (tick the box): gone for good. Links inside the project are removed as links, never followed.')
+    $l.Add('Close VS Code, terminals, servers and Unity for this project first: the delete is refused while anything uses the folder.')
+    $l -join "`r`n"
+}
+function Start-DeleteProject {
+    $p=Selected-Project
+    if($p.Location -ne 'Active (C:)'){ throw 'Only projects on C: can be deleted here. External projects are not touched by this button.' }
+    $name=Split-Path -Leaf $p.Path
+    Start-Task "Checking what deleting $name removes (read-only)" (PM-Command ('-Action DeletePlan -Path '+(Quote-PS $p.Path)+' -ResultFolder __TASK_FOLDER__')) {
+        param($f)
+        $plan=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $f 'DeletePlan.json') -Raw)
+        $text=Format-DeletePlan $plan
+        if(@($plan.Blockers).Count){ [void](Show-TextDialog "Cannot delete $($plan.Name)" $text); return }
+        $ack=$false
+        if($plan.GitRisk){
+            if(-not (Ask "$($plan.Name) has Git work that exists only on this PC:`r`n`r`n$($plan.GitState)`r`n`r`nDeleting the folder deletes that work for good. Continue to the final confirmation?")){ Set-Status 'Delete cancelled. Nothing was changed.'; return }
+            $ack=$true
+        }
+        $answer=Show-TextDialog "Delete $($plan.Name) entirely?" $text 'Delete project' 'Delete permanently (skip the Recycle Bin)' $plan.Name
+        if(-not $answer.OK){ Set-Status 'Delete cancelled. Nothing was changed.'; return }
+        $mode=if($answer.Checked){'Permanent'}else{'RecycleBin'}
+        $cmd='-Action DeleteProject -Path '+(Quote-PS $plan.Path)+' -ConfirmName '+(Quote-PS $plan.Name)+' -Mode '+$mode+$(if($ack){' -AcknowledgeGit'}else{''})+' -ResultFolder __TASK_FOLDER__'
+        Start-Task "Delete project $($plan.Name) ($mode)" (PM-Command $cmd) {
+            param($f2)
+            $r=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $f2 'DeleteProject.json') -Raw)
+            Refresh-Projects; Update-CheckCaches; Refresh-Home
+            Alert "$($r.Name) was removed from this PC.`r`n`r`n$($r.Note)`r`n`r`nShared tools (Python, Node, uv, caches) were not touched. Check Dev tools, Who uses what, to see which ones nothing uses any more."
+        } 'Cancelling during deletion can leave a partly deleted folder (named .pcc-deleting-...).' $true
+    } '' $true
+}
 function Start-ProjectRestore {
     $view=[string]$projectView.SelectedItem
     if($view -eq 'Archives'){
@@ -2252,6 +2301,7 @@ if($env:PCC_SMOKE_RESULT){
         try{ $tabs.SelectedTab=$helpTab; Show-Help 'Projects'; $lines.Add("HELPTEXT $($script:helpCurrent.Title) chars=$($helpView.TextLength) commands=$($helpCmds.Items.Count)") }catch{ $lines.Add("HELPTEXT FAIL $($_.Exception.Message)") }
         try{ Set-DependencyGrid @([pscustomobject]@{Project='p';Needs='Python 3.12 (global install)';Detail='d';ProvidedBy='x';Status='Note'}); $lines.Add("DEPS OK rows=$($devToolsGrid.Rows.Count) cols=$($devToolsGrid.Columns.Count) users=$(@(Get-DependencyUsers $script:depRows).Count)") }catch{ $lines.Add("DEPS FAIL $($_.Exception.Message)") }
         try{ $script:depTime=Get-Date; $script:depRows=@([pscustomobject]@{Project='p';Needs='Node.js';Detail='d';ProvidedBy='C:\Program Files\nodejs\node.exe';Status='OK'}); $w=Get-UninstallDependencyWarning 'OpenJS.NodeJS.LTS'; Update-AppUses; Refresh-Home; $lines.Add("DEPWARN OK len=$($w.Length) first=$(($w -split "`r`n")[0])") }catch{ $lines.Add("DEPWARN FAIL $($_.Exception.Message)") }
+        try{ $fp=[pscustomobject]@{Name='X';Path='C:\Development\ActiveProjects\X';TotalBytes=5MB;SourceBytes=1MB;GeneratedBytes=3MB;GitBytes=1MB;FileCount=9;GitState='Clean';ArchiveInfo='none';Keeps=@('Node.js: stays');Warnings=@('w');Blockers=@()}; $ft=Format-DeletePlan $fp; $lines.Add("DELETEPLAN OK len=$($ft.Length) button=$($deleteProjectBtn.Text)") }catch{ $lines.Add("DELETEPLAN FAIL $($_.Exception.Message)") }
         try{ Set-EnvCheckGrid @([pscustomobject]@{Status='Warning';Item='x';Detail='y';Fix='z'}); $lines.Add("ENVCHECK OK rows=$($devToolsGrid.Rows.Count) cols=$($devToolsGrid.Columns.Count)") }catch{ $lines.Add("ENVCHECK FAIL $($_.Exception.Message)") }
         try{ Set-DevStorageGrid @([pscustomobject]@{Name='A'; Kind='Cache'; Bytes=5GB; Files=3; Exists=$true; Status='Measured'; Path='C:\x'},[pscustomobject]@{Name='B'; Kind='WSL'; Bytes=0; Files=0; Exists=$false; Status='Not present'; Path='C:\y'}); $lines.Add("DEVSTORAGE OK rows=$($devToolsGrid.Rows.Count) first=$($devToolsGrid.Rows[0].Cells['Name'].Value) size=$($devToolsGrid.Rows[0].Cells['Size'].Value)"); Refresh-DevTools }catch{ $lines.Add("DEVSTORAGE FAIL $($_.Exception.Message)") }
         try{ $script:pkgCache=@([pscustomobject]@{Ecosystem='Python';Name='requests';Version='2.32.0';Scope='Project';Owner='demo';Location='C:\x'},[pscustomobject]@{Ecosystem='Node';Name='@types/node';Version='20.1.0';Scope='Global';Owner='npm global';Location='C:\y'}); $tabs.SelectedTab=$packagesTab; [Windows.Forms.Application]::DoEvents(); Show-Packages; $pkgFilter.Text='req'; $lines.Add("PACKAGES OK rows=$($pkgGrid.Rows.Count) info=$($pkgInfo.Text)"); $pkgFilter.Text=''; $pkgEco.SelectedItem='Node'; $lines.Add("PACKAGES FILTER rows=$($pkgGrid.Rows.Count)"); $pkgEco.SelectedIndex=0; $script:pkgCache=$null }catch{ $lines.Add("PACKAGES FAIL $($_.Exception.Message)") }

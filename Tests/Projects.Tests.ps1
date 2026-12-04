@@ -321,3 +321,104 @@ Describe 'Links and dependency exclusion' {
         @((New-ArchivePreflight $p $s -ExcludeDependencies).Excluded).Count | Should Be 0
     }
 }
+
+Describe 'Delete a whole project' {
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"; . "$engine\Projects.ps1"; . "$engine\Dependencies.ps1"; . "$engine\ProjectDelete.ps1"
+    $s = New-TestSettings $TestDrive
+    $root = $s.ActiveProjectRoots[0]
+    $fakeBin = { param($p) [void](Remove-TreeNoFollow $p) }     # stands in for the Recycle Bin: the folder disappears from its place
+    $depRows = @(
+        (New-DepRow 'Doomed' 'Python 3.12.10 (global install)' 'd' 'Global Python: C:\Py\python.exe (x)' 'Note'),
+        (New-DepRow 'Doomed' 'Node.js' 'd' 'C:\Program Files\nodejs\node.exe' 'OK'),
+        (New-DepRow 'Other' 'Node.js' 'd' 'C:\Program Files\nodejs\node.exe' 'OK'))
+
+    It 'plans read-only: sizes, no-backup warning, and which shared tools stay' {
+        $p = New-SampleProject $root 'Doomed'
+        $plan = Get-ProjectDeletePlan $p $s -DepRows $depRows
+        $plan.Name | Should Be 'Doomed'
+        $plan.TotalBytes | Should BeGreaterThan 5000
+        $plan.GeneratedBytes | Should BeGreaterThan 4000
+        $plan.HasArchive | Should Be $false
+        (@($plan.Warnings) -join ' ') | Should Match 'No archive'
+        (@($plan.Warnings) -join ' ') | Should Match '\.env'
+        (@($plan.Keeps) -join '|') | Should Match 'Node.js: stays, also used by Other'
+        (@($plan.Keeps) -join '|') | Should Match 'Python 3.12.10 \(global install\): stays, no other project uses it'
+        Test-Path "$p\package.json" | Should Be $true
+    }
+    It 'refuses a wrong confirmation name and deletes nothing' {
+        $p = Join-Path $root 'Doomed'
+        { Remove-ProjectEntirely $p $s 'doomed' 'RecycleBin' -Recycle $fakeBin } | Should Throw
+        Test-Path "$p\src\index.js" | Should Be $true
+    }
+    It 'refuses a folder outside the project roots' {
+        $outside = Join-Path $TestDrive 'Elsewhere'; New-Item -ItemType Directory $outside -Force | Out-Null
+        { Remove-ProjectEntirely $outside $s 'Elsewhere' 'Permanent' } | Should Throw
+        { Get-ProjectDeletePlan $s.ActiveProjectRoots[0] $s } | Should Throw
+        Test-Path $outside | Should Be $true
+    }
+    It 'sends the project to the (fake) Recycle Bin, logs it and drops it from the project list' {
+        $p = Join-Path $root 'Doomed'
+        $idxPath = Get-ProjectIndexPath; New-Item -ItemType Directory (Split-Path -Parent $idxPath) -Force | Out-Null
+        Save-Json ([pscustomobject]@{ ScannedAt = 'x'; Projects = @([pscustomobject]@{ Path = $p; Name = 'Doomed' }, [pscustomobject]@{ Path = "$root\Keep"; Name = 'Keep' }) }) $idxPath
+        $r = Remove-ProjectEntirely $p $s 'Doomed' 'RecycleBin' -Recycle $fakeBin
+        $r.Removed | Should Be $true
+        Test-Path $p | Should Be $false
+        @(Get-ChildItem $root -Force | Where-Object { $_.Name -like '.pcc-deleting-*' }).Count | Should Be 0
+        $idx = ConvertFrom-Json -InputObject (Get-Content $idxPath -Raw)
+        @($idx.Projects).Count | Should Be 1
+        @($idx.Projects)[0].Name | Should Be 'Keep'
+        (Get-Content (Join-Path (Get-ManagementRoot) 'Logs\Projects\Deleted.log') -Raw) | Should Match 'RecycleBin .*Doomed'
+    }
+    It 'leaves everything in place when the Recycle Bin step is cancelled or fails' {
+        $p = New-SampleProject $root 'Cancelled'
+        { Remove-ProjectEntirely $p $s 'Cancelled' 'RecycleBin' -Recycle { param($x) throw 'cancelled by user' } } | Should Throw
+        Test-Path "$p\src\index.js" | Should Be $true
+        @(Get-ChildItem $root -Force | Where-Object { $_.Name -like '.pcc-deleting-*' }).Count | Should Be 0
+    }
+    It 'deletes permanently, including read-only files' {
+        $p = New-SampleProject $root 'Perm'
+        $r = Remove-ProjectEntirely $p $s 'Perm' 'Permanent'
+        $r.Removed | Should Be $true
+        Test-Path $p | Should Be $false
+        @(Get-ChildItem $root -Force | Where-Object { $_.Name -like '.pcc-deleting-*' }).Count | Should Be 0
+    }
+    It 'refuses while a program uses the folder, and changes nothing' {
+        $p = New-SampleProject $root 'Busy'
+        $proc = Start-Process cmd.exe -ArgumentList '/c ping -n 30 127.0.0.1 >nul' -WorkingDirectory "$p\src" -WindowStyle Hidden -PassThru
+        try {
+            Start-Sleep -Milliseconds 300
+            { Remove-ProjectEntirely $p $s 'Busy' 'Permanent' } | Should Throw
+            Test-Path "$p\src\index.js" | Should Be $true
+            @(Get-ChildItem $root -Force | Where-Object { $_.Name -like '.pcc-deleting-*' }).Count | Should Be 0
+        } finally { & taskkill.exe /PID $proc.Id /T /F 2>&1 | Out-Null; Start-Sleep -Milliseconds 300 }
+    }
+    It 'refuses the Recycle Bin when links are inside, and permanent delete never touches the link target' {
+        $p = New-SampleProject $root 'Linky'
+        $outside = Join-Path $TestDrive 'LinkTarget'; New-Item -ItemType Directory $outside -Force | Out-Null; Set-Content "$outside\precious.txt" 'keep'
+        cmd /c mklink /J "$p\src\shortcut" "$outside" | Out-Null
+        { Remove-ProjectEntirely $p $s 'Linky' 'RecycleBin' -Recycle $fakeBin } | Should Throw
+        Test-Path "$p\src\index.js" | Should Be $true
+        $r = Remove-ProjectEntirely $p $s 'Linky' 'Permanent'
+        $r.Removed | Should Be $true
+        Test-Path "$outside\precious.txt" | Should Be $true
+    }
+    It 'requires an acknowledgement when Git work would be lost' {
+        if (-not (Get-GitExe)) { return }
+        $p = New-SampleProject $root 'Gitty'
+        $git = Get-GitExe
+        & $git -C $p init -q 2>$null; & $git -C $p config user.email t@t.t; & $git -C $p config user.name t
+        & $git -C $p add package.json; & $git -C $p commit -q -m one 2>$null
+        Set-Content "$p\src\new.txt" 'uncommitted'
+        $plan = Get-ProjectDeletePlan $p $s -SkipShared
+        $plan.GitRisk | Should Be $true
+        { Remove-ProjectEntirely $p $s 'Gitty' 'Permanent' } | Should Throw
+        Test-Path "$p\src\new.txt" | Should Be $true
+        $r = Remove-ProjectEntirely $p $s 'Gitty' 'Permanent' -AcknowledgeGit
+        $r.Removed | Should Be $true
+    }
+    It 'engine has no Remove-Item or recursive deletes of its own (uses the no-follow remover)' {
+        $src = Get-Content -LiteralPath "$engine\ProjectDelete.ps1" -Raw
+        $src | Should Not Match 'Remove-Item|Delete\(\$true\)|rd /s|rmdir'
+    }
+}
