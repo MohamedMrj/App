@@ -88,3 +88,39 @@ Describe 'Grid sorting and share bars' {
         $t.Handled | Should Be $false
     }
 }
+
+Describe 'Rounded buttons, badges and grid chrome' {
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"; . "$engine\UiKit.ps1"
+    foreach ($theme in @('Light','Dark')) {
+        It "rounds buttons once and keeps roles in the $theme theme" {
+            Set-UiTheme $theme
+            $b = New-Object Windows.Forms.Button; $b.Size = New-Object Drawing.Size(120, 36)
+            Set-ButtonRole $b 'primary'; Set-ButtonRole $b 'secondary'; Set-ButtonRole $b 'navactive'
+            $b.Name | Should Be 'navactive'
+            $b.AccessibleDescription | Should Be 'rounded'
+            ($null -ne $b.Region) | Should Be $true
+            $b.FlatAppearance.BorderSize | Should Be 0
+            $b.Dispose()
+        }
+        It "draws icon badges, header chrome and sort arrows in the $theme theme" {
+            Set-UiTheme $theme
+            $bmp = New-BadgeBitmap 0xE80F $script:T.Accent 40
+            $bmp.Width | Should Be 40
+            $bmp.Dispose()
+            $round = New-BadgeBitmap 0xE73E $script:T.Good 52 $true
+            $round.Height | Should Be 52
+            $round.Dispose()
+            $g = New-Object Windows.Forms.DataGridView
+            Set-GridTheme $g
+            $g.RowTemplate.Height | Should Be 36
+            $g.ColumnHeadersHeight | Should Be 40
+            $g.Dispose()
+        }
+    }
+    It 'title bar theming never throws, even before a handle exists elsewhere' {
+        $f = New-Object Windows.Forms.Form
+        { Set-TitleBarTheme $f } | Should Not Throw
+        $f.Dispose()
+    }
+}
