@@ -21,6 +21,8 @@
 | `Engine\Packages.ps1`, `Engine\List-Packages.ps1` | Read-only package inventory (dist-info, package.json, extension and NuGet folders, pipx, pip --user, conda), version comparison, usage list, on-demand sizes; never runs a package tool, no network code |
 | `Engine\PackageActions.ps1`, `Engine\Package-Action.ps1` | Update/uninstall one package through uv, pipx, pnpm or npm: plan (read-only), run, verify by re-reading folders. Never deletes files itself; the worker re-validates everything |
 | `Engine\PackagesOnline.ps1` | Optional single-package version lookup (pypi.org / registry.npmjs.org); only used by the Check online button after confirmation |
+| `Engine\Scripts.ps1`, `Engine\Run-Script.ps1` | Fixed catalog of Scripts-page tools (id, group, risk, admin flag, description, command, body). `Run-Script.ps1` runs one entry by exact id, in the background worker or, for administrator scripts, in an elevated console with a transcript in `Logs\Scripts` |
+| `Engine\Wifi.ps1`, `Engine\Wifi-Action.ps1` | Read-only Wi-Fi analysis: `netsh wlan` parsers (English and Swedish), channel congestion and advice, profile security rules, ping statistics, subnet sweep list. `Wifi-Action.ps1` is the worker entry point and writes `WifiResult.json` (title, verdict, columns, rows) for the page grid |
 | `Engine\Help.ps1` | Parses `Docs\Handbook.md` into sections and commands; maps tabs to topics |
 | `Engine\Audit-PC.ps1` | Read-only storage audit (full, or `-LocalOnly` for C: only) |
 | `Engine\Cleanup-PC.ps1` | Guarded deletion of one regeneratable dependency folder |

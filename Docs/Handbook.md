@@ -1,6 +1,6 @@
 ﻿# PC management handbook
 
-Personal reference • Windows 11 • PC Control Center 1.4.1 • 2 December 2026
+Personal reference • Windows 11 • PC Control Center 1.7.0 • 2 December 2026
 
 Your setup is intended to make storage predictable, not to eliminate every Windows-managed file. Use this handbook whenever installing an application, creating a project, reclaiming space, or checking where files went. Keep it on C: so it is available without the external drive. This handbook ships with PC Control Center (`App\Docs\Handbook.md`) and is shown in its **Help** tab; it is updated together with the application, so the button guide always matches the installed version. Press **F1** on any dashboard tab to open the matching section.
 
@@ -82,7 +82,7 @@ Launch it with the desktop shortcut **PC Control Center - Local**. Since 1.4.1 i
 
 ### Finding your way around
 
-The **sidebar** on the left opens each page. It shows the everyday pages by default, in three groups: **Overview** (Home), **Your PC** (Storage, Clean up, Projects, Apps, Packages) and **Help and settings** (Help, Settings). The pages for power users (History, Developer, Dev tools, System and Activity) are hidden until you click **Show advanced pages** at the bottom of the sidebar (or tick the same option in Settings). The choice is remembered. Activity is always reachable from **Show details** in the status bar. Each page shows its title and a one-line explanation at the top, with **Refresh** and **Help (F1)** on the right. **Dark mode** / **Light mode** at the bottom of the sidebar switches the theme. Your choice is remembered.
+The **sidebar** on the left opens each page. It shows the everyday pages by default, in three groups: **Overview** (Home), **Your PC** (Storage, Clean up, Projects, Apps, Packages), **Tools** (Scripts, Wi-Fi) and **Help and settings** (Help, Settings). The pages for power users (History, Developer, Dev tools, System and Activity) are hidden until you click **Show advanced pages** at the bottom of the sidebar (or tick the same option in Settings). The choice is remembered. Activity is always reachable from **Show details** in the status bar. Each page shows its title and a one-line explanation at the top, with **Refresh** and **Help (F1)** on the right. **Dark mode** / **Light mode** at the bottom of the sidebar switches the theme. Your choice is remembered.
 
 The **status bar** at the bottom shows what is happening. While an operation runs, it shows a moving progress bar, the latest step (for example *Copied 500 of 2000 files*), **Show details** (opens Activity) and **Cancel**. When it finishes, it shows *Done* (green), *Failed* (red) or *Cancelled*. If something fails while you are on another page, a message asks whether to show the details: failures are never silent.
 
@@ -197,6 +197,46 @@ The engine recognizes selected `node_modules`, `.venv` and Unity `Library` direc
 Not offered: VS Code extensions (use VS Code), caches (use Clean dev caches), Python versions, pip --user, conda and system Python (the right Python cannot be determined safely), and packages that only exist because another package needs them. Update uses the internet through the tool, so it only happens after you confirm.
 
 A *Cache* entry is a downloaded copy kept by a package manager. It is not necessarily used by any project. To free that space use **Dev tools, Clean dev caches**. To remove a project's packages, use **Clean up** (rebuildable folders) or delete the project's `.venv` or `node_modules` yourself: the lockfile rebuilds them.
+
+### Scripts
+
+(Sidebar: **Tools, Scripts**.) Ready-made tools as buttons, in groups. Every button runs one fixed command from a built-in list; the app never builds a command from text you type. Hover a button to see what it does, the exact command and when it last ran. **Filter** hides buttons that do not match.
+
+| Mark on the button | Meaning |
+|---|---|
+| none | Only reads information. It may save a report in `Logs\Scripts` |
+| `!` | Changes something on your PC. A confirmation shows the description and the exact command first |
+| `A` | Needs administrator rights. After you confirm, Windows asks for permission (one UAC prompt) and a separate console opens; read its output, then press Enter to close it. A copy of the output is saved in `Logs\Scripts` |
+
+Normal scripts run in the background like every other task: the output appears in Activity and the status bar shows the result. The groups:
+
+| Group | Buttons |
+|---|---|
+| Repair Windows (`A`) | Check system files (SFC), Scan Windows image (DISM), Repair Windows image (DISM), Scan disk C: (online), Analyze component store size, Clean up component store, Create restore point |
+| Everyday fixes | Flush DNS cache, Restart Explorer, Rebuild icon and thumbnail cache, Reset Microsoft Store cache, Update virus definitions + quick scan |
+| Health reports | Disk health and wear, Battery report, Energy and sleep diagnostics (`A`), Crash and blue-screen history, Errors from the last 7 days, Windows activation status |
+| Inventory and analysis | Full system information, Top processes, Startup programs, Non-Microsoft scheduled tasks, Automatic services that are stopped, Drivers, Listening ports and their programs, Hosts file and proxy check, Programs with updates (winget; lists only), Export installed programs to CSV |
+| Network fixes | Renew IP address, Restart Wi-Fi adapter, Reset network stack, Wi-Fi history report (also on the Wi-Fi page), plus Flush DNS from Everyday fixes |
+
+What the list deliberately does not contain: anything that turns off Defender or the firewall, edits the registry, clears the Windows Update folder or stops services. A test fails if such commands appear in the catalog. Run **Create restore point** before the repair buttons marked `!` if you want a safety net. SFC and DISM can take 5 to 20 minutes; the console stays open until they finish.
+
+### Wi-Fi and network
+
+(Sidebar: **Tools, Wi-Fi**.) The buttons in the first row only read; none of them changes a setting.
+
+| Button | What you get |
+|---|---|
+| Current connection | Network, band, channel, signal, speeds, security, and one plain sentence such as *Fair signal (45%) ... channel 6 is crowded; channel 11 is quieter* |
+| Nearby networks | Every access point in range with signal, band, channel and security, plus the quietest channel per band. 2.4 GHz channels overlap, so neighbours on channels next to yours count too |
+| Connection quality | 30 pings to your router and to 1.1.1.1 (delay, jitter, loss) and three DNS lookups. If the router is fine but the internet is not, the verdict says the problem is beyond your Wi-Fi. Each test adds one line to the signal history file |
+| Saved networks | Every saved network with its security. Open networks that connect automatically, WEP and TKIP are flagged. Passwords are not read |
+| Devices on my network | A ping sweep of your own subnet (never larger than 254 addresses), with MAC address, name and which one is the router. There is no port scanning, and nothing outside your subnet is touched |
+| Location settings | Opens the Windows page you need (see below) |
+
+**Selected saved network:** after *Saved networks*, select a row and use **Show password...** (asks first; the password appears only in a window and is never logged) or **Forget network...** (type the network name to confirm). **Fixes** (Flush DNS, Renew IP, Restart Wi-Fi adapter, Reset network stack, Wi-Fi history report) are the same confirmed scripts as on the Scripts page; some need administrator rights. **Signal history file** opens the CSV of past quality tests.
+
+Windows 11 does not give `netsh` any Wi-Fi information until **Location services** (and *Let desktop apps access your location*) are turned on. If they are off, the page says so instead of showing an empty list. A PC without a Wi-Fi adapter reports that no adapter was found. Windows translates the output of its Wi-Fi commands; the app understands English and Swedish labels and otherwise recognises values by their shape.
+
 ### Development
 
 **Projects, Delete project...** removes a whole project (folder, .venv, node_modules, Git history) from this PC. It shows a preview first, including shared tools that stay and Git work that exists only here, then asks you to type the project name. Default is the Recycle Bin (restorable); tick the box for permanent deletion. It refuses while VS Code, a terminal or a server uses the folder. To delete a project that is already archived, use Remove local copy instead (it verifies the archive first).
@@ -655,7 +695,7 @@ Never manually delete WinSxS, DriverStore, WindowsApps, Windows Installer, whole
 | Before disconnecting D: | Finish jobs/copies and safely eject |
 | Before a dashboard upgrade | Back up installed version, configuration, labels and reports |
 
-Storage Sense should run weekly if you chose our recommended settings, with temporary system cleanup on, recycle bin cleanup after 30 days and Downloads cleanup set to Never. Review settings rather than trusting that they stayed unchanged. Scheduled audits are planned, not implemented in v1.3.0; use the dashboard manually until Claude implements an opt-in Task Scheduler feature. Avoid endless audit retention; keep the baseline and meaningful snapshots, and review older reports before deleting them.
+Storage Sense should run weekly if you chose our recommended settings, with temporary system cleanup on, recycle bin cleanup after 30 days and Downloads cleanup set to Never. Review settings rather than trusting that they stayed unchanged. Scheduled checks exist since 1.6.0 (Settings, Automatic storage check); you can also run a check manually from Home. Avoid endless audit retention; keep the baseline and meaningful snapshots, and review older reports before deleting them.
 
 ## 11 · Portable tools and troubleshooting
 

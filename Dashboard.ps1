@@ -19,6 +19,8 @@ $engine = Join-Path $PSScriptRoot 'Engine'
 . "$engine\PackagesOnline.ps1"
 . "$engine\DevCaches.ps1"
 . "$engine\PackageActions.ps1"
+. "$engine\Scripts.ps1"
+. "$engine\Wifi.ps1"
 $appVersion = $script:PccVersion
 # Themed message dialogs (UiKit: Show-Message). Ask defaults to "No".
 function Alert([string]$message) { [void](Show-Message $message 'PC Control Center' 'info' $false) }
@@ -677,6 +679,132 @@ $toolsRow=Panel-Flow; $systemBody.Controls.Add($toolsRow)
 [void](Btn $toolsRow 'Original baseline inventory' { Open-Local (Join-Path $root 'Inventory') } $false)
 [void](Btn $toolsRow 'Dashboard files' { Open-Local $PSScriptRoot } $false)
 Tab-Layout $systemTab $systemBody $systemBar
+# ---- Scripts page: one-click tools from the fixed catalog (Engine\Scripts.ps1) ----
+function Get-ScriptHistoryPath { Join-Path (Get-ScriptsLogDir) 'History.csv' }
+function Get-ScriptLastRuns {
+    $h=@{}; $p=Get-ScriptHistoryPath
+    if(Test-Path -LiteralPath $p){ foreach($l in @(Get-Content -LiteralPath $p)){ $x=$l -split ','; if($x.Count -ge 2){ $h[$x[0]]=$x[1] } } }
+    $h
+}
+function Add-ScriptHistory([string]$id){ try{ Add-Content -LiteralPath (Get-ScriptHistoryPath) -Value ("{0},{1}" -f $id,(Get-Date).ToString('yyyy-MM-dd HH:mm')) }catch{} }
+function Start-CatalogScript([string]$id){
+    $s=Get-ScriptById $id
+    if(-not $s){ throw "Unknown script: $id" }
+    if($null -ne $script:task){ throw 'Another operation is already running.' }
+    $lines=@($s.Description,'',"Command: $($s.Command)")
+    if($s.Admin){ $lines+=@('','This needs administrator rights. Windows asks for permission (one UAC prompt) and opens a separate console; close it when it finishes.') }
+    $lines+=$(if($s.Risk -eq 'Changes'){ @('','This changes something on your PC.') }else{ @('','This only reads information (it may save a report under Logs\Scripts).') })
+    if($s.Risk -eq 'Changes' -or $s.Admin){ if(-not (Ask ($s.Name+"`r`n`r`n"+($lines -join "`r`n")+"`r`n`r`nRun it now?"))){ return } }
+    $runner=Quote-PS (Join-Path $engine 'Run-Script.ps1')
+    if($s.Admin){
+        $command='& '+$runner+' -Id '+(Quote-PS $s.Id)+' -Transcript; Write-Host ""; Read-Host "Review the output, then press Enter to close"'
+        $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        try{ $proc=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand',$encoded) -Verb RunAs -PassThru }
+        catch{ Alert 'Windows did not grant administrator rights, so nothing was run.'; return }
+        Add-ScriptHistory $s.Id
+        $script:task=[pscustomobject]@{Process=$proc;Label="$($s.Name) (administrator console)";Output='';Error='';Folder=(Get-ScriptsLogDir);Elevated=$true}
+        Set-Busy $true; $status.Text="$($s.Name): administrator console opened"; $tabs.SelectedTab=$activityTab; $activity.Text='Review the elevated console. A copy of its output is saved in Logs\Scripts.'
+    } else {
+        $script:pendingScriptId=$s.Id
+        Start-Task $s.Name ('& '+$runner+' -Id '+(Quote-PS $s.Id)) { param($folder) Add-ScriptHistory $script:pendingScriptId; Update-ScriptTips }
+    }
+}
+$script:scriptTip=New-Object Windows.Forms.ToolTip; $script:scriptTip.AutoPopDelay=20000; $script:scriptTip.InitialDelay=300
+$script:scriptItems=New-Object 'System.Collections.Generic.List[object]'
+function Update-ScriptTips {
+    $last=Get-ScriptLastRuns
+    foreach($i in $script:scriptItems){
+        $s=$i.Script; $tip=$s.Description+"`r`nCommand: "+$s.Command+"`r`n"+$(if($last.ContainsKey($s.Id)){"Last run: $($last[$s.Id])"}else{'Not run yet'})
+        $script:scriptTip.SetToolTip($i.Button,$tip)
+    }
+}
+$scriptsTab=Tab-New 'Scripts' 'Scripts' 'One-click tools: repair, everyday fixes, health reports and analysis' 0xE756 'Scripts'
+$scriptsBar=Panel-Flow 'TopDown'; $scriptsBar.WrapContents=$false
+$scriptsFilterRow=Panel-Flow; $scriptsBar.Controls.Add($scriptsFilterRow)
+$scriptsFilterRow.Controls.Add((Text-Label 'Filter' 11 $true)); $scriptsFilter=Box-Input $scriptsFilterRow 280
+$scriptsBar.Controls.Add((Text-Label 'A = needs administrator rights (one Windows prompt).   ! = changes something, asks first.   No mark = only reads.   Hover a button for details and the exact command.' 9))
+$scriptsBody=Panel-Flow 'TopDown'; $scriptsBody.AutoSize=$false; $scriptsBody.WrapContents=$false; $scriptsBody.AutoScroll=$true
+$script:scriptGroups=New-Object 'System.Collections.Generic.List[object]'
+foreach($g in @('Repair','Everyday fixes','Health reports','Inventory','Network')){
+    $items=@(Get-ScriptCatalog | Where-Object { $_.Group -eq $g })
+    if(-not $items.Count){ continue }
+    $title=switch($g){'Repair'{'Repair Windows'}'Inventory'{'Inventory and analysis'}'Network'{'Network fixes (also on the Wi-Fi page)'}default{$g}}
+    $head=Text-Label $title 15 $true; $scriptsBody.Controls.Add($head)
+    $row=Panel-Flow; $scriptsBody.Controls.Add($row)
+    $entry=@{Head=$head;Row=$row;Items=@()}
+    foreach($s in $items){
+        $mark=$(if($s.Admin){'A'}else{''})+$(if($s.Risk -eq 'Changes'){'!'}else{''})
+        $b=Btn $row ($s.Name+$(if($mark){"  [$mark]"}else{''})) ([scriptblock]::Create("Start-CatalogScript '$($s.Id)'"))
+        $b.MinimumSize=New-Object Drawing.Size(150,36)
+        $rec=@{Button=$b;Script=$s}; $script:scriptItems.Add($rec); $entry.Items+=,$rec
+    }
+    $script:scriptGroups.Add($entry)
+}
+$scriptsBody.Add_Resize({ param($s,$e) foreach($g in $script:scriptGroups){ $g.Row.MaximumSize=New-Object Drawing.Size([math]::Max(300,$s.ClientSize.Width-40),0) } })
+$scriptsFilter.Add_TextChanged({
+    $q=$scriptsFilter.Text.Trim()
+    foreach($g in $script:scriptGroups){
+        $any=$false
+        foreach($i in $g.Items){ $hit=(-not $q) -or ($i.Script.Name.IndexOf($q,[StringComparison]::OrdinalIgnoreCase) -ge 0) -or ($i.Script.Description.IndexOf($q,[StringComparison]::OrdinalIgnoreCase) -ge 0); $i.Button.Visible=$hit; if($hit){$any=$true} }
+        $g.Head.Visible=$any; $g.Row.Visible=$any
+    }
+})
+Tab-Layout $scriptsTab $scriptsBody $scriptsBar
+Update-ScriptTips
+# ---- Wi-Fi page: connection, nearby networks, quality, saved networks, devices, fixes ----
+function Start-WifiAction([string]$action,[string]$label){
+    Start-Task $label ('& '+(Quote-PS (Join-Path $engine 'Wifi-Action.ps1'))+" -Action $action -ResultFolder __TASK_FOLDER__") {
+        param($folder)
+        $r=ConvertFrom-Json (Get-Content -LiteralPath (Join-Path $folder 'WifiResult.json') -Raw)
+        $wifiVerdict.Text=[string]$r.Verdict
+        Fill-Grid $wifiGrid @($r.Rows) @($r.Columns)
+    } '' $true
+}
+function Get-WifiProfileNames { @(ConvertFrom-WlanProfileList (Invoke-Netsh @('wlan','show','profiles'))) }
+function Get-SelectedWifiProfile {
+    if($wifiGrid.SelectedRows.Count -ne 1 -or -not $wifiGrid.Columns.Contains('Network')){ throw 'Click "Saved networks" first, then select one network in the list.' }
+    $n=[string]$wifiGrid.SelectedRows[0].Cells['Network'].Value
+    if(@(Get-WifiProfileNames) -cnotcontains $n){ throw 'That network is not a saved Wi-Fi network on this PC.' }
+    $n
+}
+function Show-WifiPassword {
+    try{
+        $n=Get-SelectedWifiProfile
+        if(-not (Ask "Show the saved password of '$n' on screen?`r`n`r`nIt is shown only in the next window and is not saved to any log. Make sure nobody is looking at your screen.")){ return }
+        $t=Invoke-Netsh @('wlan','show','profile',('name='+$n),'key=clear')
+        $pw=''; foreach($l in ($t -split "`r?`n")){ $kv=Split-NetshLine $l; if($kv -and $kv.Key -match '(?i)(key content|nyckelinneh)'){ $pw=$kv.Value } }
+        Alert $(if($pw){"Network: $n`r`nPassword: $pw"}else{"No password is stored for '$n' (open network, or a work or school network)."})
+    }catch{ Alert $(if($_.Exception.Message -eq 'WLAN_LOCATION'){'Windows blocks Wi-Fi details until Location services are on. Click Location settings first.'}else{$_.Exception.Message}) }
+}
+function Remove-WifiProfile {
+    try{
+        $n=Get-SelectedWifiProfile
+        $r=Show-TextDialog 'Forget Wi-Fi network' "Forget the saved network '$n'?`r`n`r`nThis PC will no longer connect to it automatically, and you will need the password to join it again. Nothing else changes." 'Forget network' '' $n
+        if(-not $r.OK){ return }
+        $o=Invoke-Netsh @('wlan','delete','profile',('name='+$n))
+        Alert ($o.Trim()); Start-WifiAction 'Profiles' 'Saved Wi-Fi networks (read-only)'
+    }catch{ Alert $(if($_.Exception.Message -eq 'WLAN_LOCATION'){'Windows blocks Wi-Fi details until Location services are on. Click Location settings first.'}else{$_.Exception.Message}) }
+}
+$wifiTab=Tab-New 'Wi-Fi' 'Wi-Fi and network' 'Signal, nearby networks, channel crowding, connection quality, saved networks and fixes' 0xE701 'Wi-Fi'
+$wifiBar=Panel-Flow 'TopDown'; $wifiBar.WrapContents=$false
+$wifiRow1=Panel-Flow; $wifiBar.Controls.Add($wifiRow1)
+[void](Primary (Btn $wifiRow1 'Current connection' { Start-WifiAction 'Current' 'Current Wi-Fi connection (read-only)' }))
+[void](Btn $wifiRow1 'Nearby networks' { Start-WifiAction 'Scan' 'Nearby Wi-Fi networks (read-only)' })
+[void](Btn $wifiRow1 'Connection quality' { Start-WifiAction 'Quality' 'Connection quality test (read-only, about 30 s)' })
+[void](Btn $wifiRow1 'Saved networks' { Start-WifiAction 'Profiles' 'Saved Wi-Fi networks (read-only)' })
+[void](Btn $wifiRow1 'Devices on my network' { Start-WifiAction 'Devices' 'Devices on my network (read-only)' })
+[void](Btn $wifiRow1 'Location settings' { Start-Process 'ms-settings:privacy-location' } $false)
+$wifiRow2=Panel-Flow; $wifiBar.Controls.Add($wifiRow2)
+$wifiRow2.Controls.Add((Text-Label 'Selected saved network' 10 $true))
+[void](Btn $wifiRow2 'Show password...' { Show-WifiPassword } $false)
+[void](Btn $wifiRow2 'Forget network...' { Remove-WifiProfile } $false)
+$wifiRow3=Panel-Flow; $wifiBar.Controls.Add($wifiRow3)
+$wifiRow3.Controls.Add((Text-Label 'Fixes' 10 $true))
+foreach($fid in @('flush-dns','renew-ip','restart-wifi','reset-netstack','wlan-report')){ $fs=Get-ScriptById $fid; $fb=Btn $wifiRow3 $fs.Name ([scriptblock]::Create("Start-CatalogScript '$fid'")); $script:scriptTip.SetToolTip($fb,$fs.Description) }
+[void](Btn $wifiRow3 'Signal history file' { $p=Get-WifiHistoryPath; if(Test-Path -LiteralPath $p){ Invoke-Item -LiteralPath $p } else { Alert 'No history yet. Run Connection quality while connected to Wi-Fi; each test adds one line.' } } $false)
+$wifiVerdict=Text-Label 'Click "Current connection" for a plain-language summary. Everything above the Fixes row only reads; fixes ask first.' 11 $true
+$wifiVerdict.MaximumSize=New-Object Drawing.Size(1000,0); $wifiBar.Controls.Add($wifiVerdict)
+$wifiGrid=Grid-New; Tab-Layout $wifiTab $wifiGrid $wifiBar
 # Help & Documentation: the PC Management Handbook (Docs\Handbook.md).
 $helpTab=Tab-New 'Help' 'Help' 'Your PC Management Handbook: search it, copy commands' 0xE897 'Help'
 $helpSplit=New-Object Windows.Forms.SplitContainer; $helpSplit.Dock='Fill'; $helpSplit.FixedPanel='Panel1'; $helpSplit.Panel1MinSize=240
@@ -2272,7 +2400,7 @@ $timer.Add_Tick({
 })
 $form.Add_FormClosing({param($sender,$eventArgs) if($null -ne $script:task -and -not $script:task.Elevated){$eventArgs.Cancel=$true;Alert 'Something is still running. Wait until it finishes, or click Cancel in the bar at the bottom.'}})
 $form.Add_KeyDown({param($sender,$e) if($e.KeyCode -eq 'F1'){ $e.Handled=$true; try{ Show-ContextHelp }catch{ $status.Text=$_.Exception.Message } } })
-Build-Nav @(@{Section='Overview'},'Home',@{Section='Your PC'},'Storage & reports','Cleanup','Projects','Software','Packages',@{Section='Help and settings'},'Help','Settings',@{Section='Advanced';Advanced=$true},'Audit history','Development','Dev tools','System','Activity')
+Build-Nav @(@{Section='Overview'},'Home',@{Section='Your PC'},'Storage & reports','Cleanup','Projects','Software','Packages',@{Section='Tools'},'Scripts','Wi-Fi',@{Section='Help and settings'},'Help','Settings',@{Section='Advanced';Advanced=$true},'Audit history','Development','Dev tools','System','Activity')
 Apply-AppTheme
 Set-AdvancedMode ([bool]((Get-PccSettings).ShowAdvanced)) $false
 $tabs.SelectedTab=$homeTab; Update-Nav
@@ -2341,6 +2469,8 @@ if($env:PCC_SMOKE_RESULT){
         try{ Set-EnvCheckGrid @([pscustomobject]@{Status='Warning';Item='x';Detail='y';Fix='z'}); $lines.Add("ENVCHECK OK rows=$($devToolsGrid.Rows.Count) cols=$($devToolsGrid.Columns.Count)") }catch{ $lines.Add("ENVCHECK FAIL $($_.Exception.Message)") }
         try{ Set-DevStorageGrid @([pscustomobject]@{Name='A'; Kind='Cache'; Bytes=5GB; Files=3; Exists=$true; Status='Measured'; Path='C:\x'},[pscustomobject]@{Name='B'; Kind='WSL'; Bytes=0; Files=0; Exists=$false; Status='Not present'; Path='C:\y'}); $lines.Add("DEVSTORAGE OK rows=$($devToolsGrid.Rows.Count) first=$($devToolsGrid.Rows[0].Cells['Name'].Value) size=$($devToolsGrid.Rows[0].Cells['Size'].Value)"); Refresh-DevTools }catch{ $lines.Add("DEVSTORAGE FAIL $($_.Exception.Message)") }
         try{ $script:pkgCache=@([pscustomobject]@{Ecosystem='Python';Name='requests';Version='2.32.0';Scope='Project';Owner='demo';Location='C:\x'},[pscustomobject]@{Ecosystem='Node';Name='@types/node';Version='20.1.0';Scope='Global';Owner='npm global';Location='C:\y'}); $tabs.SelectedTab=$packagesTab; [Windows.Forms.Application]::DoEvents(); Show-Packages; $pkgFilter.Text='req'; $lines.Add("PACKAGES OK rows=$($pkgGrid.Rows.Count) info=$($pkgInfo.Text)"); $pkgFilter.Text=''; $pkgEco.SelectedItem='Node'; $lines.Add("PACKAGES FILTER rows=$($pkgGrid.Rows.Count)"); $pkgEco.SelectedIndex=0; $script:pkgCache=$null }catch{ $lines.Add("PACKAGES FAIL $($_.Exception.Message)") }
+        try{ $tabs.SelectedTab=$scriptsTab; [Windows.Forms.Application]::DoEvents(); $all=$script:scriptItems.Count; $scriptsFilter.Text='dns'; $vis=@($script:scriptItems.ToArray() | Where-Object { $_.Button.Visible }).Count; $scriptsFilter.Text=''; $back=@($script:scriptItems.ToArray() | Where-Object { $_.Button.Visible }).Count; $lines.Add("SCRIPTS OK buttons=$all filtered=$vis restored=$back"); if($all -lt 20 -or $vis -lt 1 -or $back -ne $all){ $lines.Add('SCRIPTS FAIL button counts') } }catch{ $lines.Add("SCRIPTS FAIL $($_.Exception.Message)") }
+        try{ $tabs.SelectedTab=$wifiTab; [Windows.Forms.Application]::DoEvents(); Fill-Grid $wifiGrid @([pscustomobject]@{Network='Home';Status='OK';Note='x'}) @('Network','Status','Note'); $wifiGrid.Rows[0].Selected=$true; $lines.Add("WIFI OK rows=$($wifiGrid.Rows.Count) verdict=$($wifiVerdict.Text.Length) chars"); $tabs.SelectedTab=$homeTab }catch{ $lines.Add("WIFI FAIL $($_.Exception.Message)") }
         if($env:PCC_SMOKE_DIALOG_DIR){
             # Test hook: show each dialog, capture it after a moment, close it with Cancel (nothing is changed).
             $script:dlgTimer=New-Object Windows.Forms.Timer; $script:dlgTimer.Interval=700
