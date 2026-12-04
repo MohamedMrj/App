@@ -22,7 +22,128 @@ $script:Themes = @{
 }
 $script:T = $script:Themes.Light
 $script:ThemeName = 'Light'
-function Set-UiTheme([string]$Name) { if (-not $script:Themes.ContainsKey($Name)) { $Name = 'Light' }; $script:ThemeName = $Name; $script:T = $script:Themes[$Name] }
+
+# Rounded single-line text box and drop-down list. They paint their own border
+# (and chevron) over the native control, so everything else about them (Text,
+# Items, events, sizing) is standard WinForms. Colours come from PCC.UiField,
+# which Set-UiTheme keeps in step with the active theme.
+if (-not ('PCC.UiCombo' -as [type])) {
+    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+namespace PCC {
+    public static class UiField {
+        public static Color Border = Color.Gray, Focus = Color.RoyalBlue, Surface = Color.White, Ink = Color.Black, Muted = Color.Gray, SoftAccent = Color.AliceBlue;
+        [DllImport("user32.dll")] public static extern IntPtr GetWindowDC(IntPtr h);
+        [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
+        public static GraphicsPath Round(RectangleF r, float rad) {
+            GraphicsPath p = new GraphicsPath(); float d = Math.Min(rad * 2, Math.Min(r.Width, r.Height));
+            if (d <= 0) { p.AddRectangle(r); return p; }
+            p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure(); return p;
+        }
+        public static void Frame(Graphics g, int w, int h, Color fill, Color page, Color line, float lineWidth) {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush pb = new SolidBrush(page)) g.FillRectangle(pb, 0, 0, w, h);
+            using (GraphicsPath p = Round(new RectangleF(0.5f, 0.5f, w - 2, h - 2), 7))
+            using (SolidBrush fb = new SolidBrush(fill))
+            using (Pen pen = new Pen(line, lineWidth)) { g.FillPath(fb, p); g.DrawPath(pen, p); }
+        }
+    }
+    public class UiTextBox : TextBox {
+        const int WM_PAINT = 0xF, WM_NCPAINT = 0x85;
+        public UiTextBox() { BorderStyle = BorderStyle.FixedSingle; }
+        protected override void OnSizeChanged(EventArgs e) {
+            base.OnSizeChanged(e);
+            if (Width < 10 || Height < 10 || Multiline) return;
+            using (GraphicsPath p = UiField.Round(new RectangleF(0, 0, Width, Height), 7)) {
+                Region old = Region; Region = new Region(p); if (old != null) old.Dispose();
+            }
+        }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Edge(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Edge(); }
+        protected override void WndProc(ref Message m) {
+            base.WndProc(ref m);
+            if (m.Msg == WM_NCPAINT || m.Msg == WM_PAINT) Edge();
+        }
+        void Edge() {
+            if (!IsHandleCreated || Multiline || Width < 10 || Height < 10) return;
+            IntPtr dc = UiField.GetWindowDC(Handle);
+            try {
+                using (Graphics g = Graphics.FromHdc(dc)) {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    Color page = Parent != null ? Parent.BackColor : SystemColors.Control;
+                    using (GraphicsPath p = UiField.Round(new RectangleF(0.5f, 0.5f, Width - 2, Height - 2), 7))
+                    using (Pen outer = new Pen(Focused ? UiField.Focus : UiField.Border, Focused ? 2f : 1f))
+                    using (Pen cover = new Pen(page, 3f)) {
+                        // cover the square native border, then draw the rounded one
+                        g.DrawRectangle(cover, 0, 0, Width - 1, Height - 1);
+                        g.DrawPath(outer, p);
+                    }
+                }
+            } finally { UiField.ReleaseDC(Handle, dc); }
+        }
+    }
+    public class UiCombo : ComboBox {
+        const int WM_PAINT = 0xF;
+        public UiCombo() { FlatStyle = FlatStyle.Flat; ItemHeight = 22; DrawMode = DrawMode.OwnerDrawFixed; }
+        bool ListStyle { get { return DropDownStyle == ComboBoxStyle.DropDownList; } }
+        protected override void OnDropDownStyleChanged(EventArgs e) {
+            base.OnDropDownStyleChanged(e);
+            DrawMode = ListStyle ? DrawMode.OwnerDrawFixed : DrawMode.Normal;
+        }
+        protected override void OnDrawItem(DrawItemEventArgs e) {
+            if (e.Index < 0) return;
+            bool sel = (e.State & DrawItemState.Selected) != 0 && (e.State & DrawItemState.ComboBoxEdit) == 0;
+            using (SolidBrush b = new SolidBrush(sel ? UiField.SoftAccent : UiField.Surface)) e.Graphics.FillRectangle(b, e.Bounds);
+            Rectangle r = new Rectangle(e.Bounds.X + 8, e.Bounds.Y, e.Bounds.Width - 12, e.Bounds.Height);
+            TextRenderer.DrawText(e.Graphics, GetItemText(Items[e.Index]), Font, r, UiField.Ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+        protected override void OnSizeChanged(EventArgs e) {
+            base.OnSizeChanged(e);
+            if (Width < 10 || Height < 10) return;
+            using (GraphicsPath p = UiField.Round(new RectangleF(0, 0, Width, Height), 7)) {
+                Region old = Region; Region = new Region(p); if (old != null) old.Dispose();
+            }
+        }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+        protected override void WndProc(ref Message m) {
+            base.WndProc(ref m);
+            if (m.Msg == WM_PAINT && ListStyle && IsHandleCreated && Width > 10 && Height > 10) Face();
+        }
+        void Face() {
+            IntPtr dc = UiField.GetWindowDC(Handle);
+            try {
+                using (Graphics g = Graphics.FromHdc(dc)) {
+                    Color page = Parent != null ? Parent.BackColor : SystemColors.Control;
+                    Color fill = Enabled ? BackColor : UiField.SoftAccent;
+                    UiField.Frame(g, Width, Height, fill, page, Focused ? UiField.Focus : UiField.Border, Focused ? 2f : 1f);
+                    Color ink = Enabled ? ForeColor : UiField.Muted;
+                    Rectangle tr = new Rectangle(10, 0, Width - 34, Height);
+                    TextRenderer.DrawText(g, SelectedItem == null ? Text : GetItemText(SelectedItem), Font, tr, ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                    float cx = Width - 16, cy = Height / 2f;
+                    using (Pen pen = new Pen(UiField.Muted, 1.8f)) {
+                        pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
+                        g.DrawLines(pen, new PointF[] { new PointF(cx - 4, cy - 2), new PointF(cx, cy + 2), new PointF(cx + 4, cy - 2) });
+                    }
+                }
+            } finally { UiField.ReleaseDC(Handle, dc); }
+        }
+    }
+}
+'@
+}
+function Set-UiTheme([string]$Name) {
+    if (-not $script:Themes.ContainsKey($Name)) { $Name = 'Light' }; $script:ThemeName = $Name; $script:T = $script:Themes[$Name]
+    [PCC.UiField]::Border = $script:T.Border; [PCC.UiField]::Focus = $script:T.Accent; [PCC.UiField]::Surface = $script:T.Surface
+    [PCC.UiField]::Ink = $script:T.Ink; [PCC.UiField]::Muted = $script:T.Muted; [PCC.UiField]::SoftAccent = $script:T.AccentSoft
+}
+Set-UiTheme 'Light'
 
 $script:IconFont = $null
 function Get-IconFontName {
@@ -514,7 +635,7 @@ function Apply-Theme($Control) {
         elseif ($c -is [Windows.Forms.DataGridView]) { Set-GridTheme $c }
         elseif ($c -is [Windows.Forms.Button]) { Set-ButtonRole $c $(if ($name) { $name } else { 'secondary' }) }
         elseif ($c -is [Windows.Forms.TextBox] -or $c -is [Windows.Forms.RichTextBox] -or $c -is [Windows.Forms.ListBox]) { $c.BackColor = $T.Surface; $c.ForeColor = $T.Ink; if ($c -is [Windows.Forms.TextBox] -and -not $c.Multiline) { $c.BorderStyle = 'FixedSingle' } }
-        elseif ($c -is [Windows.Forms.ComboBox]) { $c.FlatStyle = 'Flat'; $c.BackColor = $T.Surface; $c.ForeColor = $T.Ink }
+        elseif ($c -is [Windows.Forms.ComboBox]) { $c.FlatStyle = 'Flat'; $c.BackColor = $T.Surface; $c.ForeColor = $T.Ink; $c.Invalidate() }
         elseif ($c -is [Windows.Forms.CheckBox] -or $c -is [Windows.Forms.RadioButton]) { $c.ForeColor = $T.Ink; $c.BackColor = [Drawing.Color]::Transparent }
         elseif ($c -is [Windows.Forms.Label]) {
             $c.BackColor = [Drawing.Color]::Transparent

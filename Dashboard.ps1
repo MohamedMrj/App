@@ -100,7 +100,7 @@ function Btn($parent,[string]$text,[scriptblock]$action,[bool]$lock=$true) {
 # Main action of a toolbar: accent colour.
 function Primary($b){ Set-ButtonRole $b 'primary'; $b }
 function Box-Input($parent,[int]$width,[string]$text='') {
-    $b=New-Object Windows.Forms.TextBox; $b.Width=$width; $b.Text=$text
+    $b=New-Object PCC.UiTextBox; $b.Width=$width; $b.Text=$text
     $b.Margin=New-Object Windows.Forms.Padding(5,9,5,4); $parent.Controls.Add($b); $b
 }
 function Grid-New {
@@ -256,7 +256,8 @@ function Align-Toolbar($panel){
     # drop-downs the margins that centre them against the 36 px buttons.
     foreach($c in $panel.Controls){
         if($c -is [Windows.Forms.FlowLayoutPanel]){ Align-Toolbar $c }
-        elseif($c -is [Windows.Forms.ComboBox] -or $c -is [Windows.Forms.TextBox]){ $c.Margin=New-Object Windows.Forms.Padding(4,9,10,4) }
+        elseif($c -is [Windows.Forms.ComboBox]){ $c.Margin=New-Object Windows.Forms.Padding(4,6,10,4) }
+        elseif($c -is [Windows.Forms.TextBox]){ $c.Margin=New-Object Windows.Forms.Padding(4,9,10,4) }
         elseif($c -is [Windows.Forms.Label] -and $c.Name -ne 'muted' -and $c.Font.Size -ge 10 -and $c.Font.Size -lt 14){ $c.Margin=New-Object Windows.Forms.Padding(8,12,2,4) }
     }
 }
@@ -408,11 +409,11 @@ $reportsTab=Tab-New 'Storage & reports' 'Storage' 'See which folders use your di
 [void](Primary (Btn $reportsBar 'Check storage now' { Run-Audit $true }))
 [void](Btn $reportsBar 'Full check (all drives)' { Run-Audit })
 $reportsBar.Controls.Add((Text-Label 'Results from'))
-$reportPick=New-Object Windows.Forms.ComboBox; $reportPick.DropDownStyle='DropDownList'; $reportPick.Width=330; $reportsBar.Controls.Add($reportPick)
+$reportPick=New-Object PCC.UiCombo; $reportPick.DropDownStyle='DropDownList'; $reportPick.Width=330; $reportsBar.Controls.Add($reportPick)
 $reportGrid=Grid-New
 [void](Btn $reportsBar 'Open report' { if($script:selectedAudit){Open-Local (Join-Path $script:selectedAudit 'Report.html')}else{throw 'No storage check yet. Click Check storage now.'} } $false)
 $viewBar=Panel-Flow; $viewBar.Controls.Add((Text-Label 'Show'))
-$viewPick=New-Object Windows.Forms.ComboBox; $viewPick.DropDownStyle='DropDownList'; $viewPick.Width=190
+$viewPick=New-Object PCC.UiCombo; $viewPick.DropDownStyle='DropDownList'; $viewPick.Width=190
 [void]$viewPick.Items.AddRange([object[]]@('Browse folders','Largest folders','Largest files','Cache locations','Folder changes','Application changes','Installed applications','Scan issues','Drive history'))
 $viewBar.Controls.Add($viewPick)
 $browseUp=Btn $viewBar 'Up' { Browse-Up } $false; $browseUp.MinimumSize=New-Object Drawing.Size(70,36)
@@ -499,9 +500,9 @@ $historyTab=Tab-New 'Audit history' 'History' 'Compare two storage checks to see
 $historyBar=Panel-Flow 'TopDown'; $historyBar.WrapContents=$false
 $compareRow=Panel-Flow; $historyBar.Controls.Add($compareRow)
 $compareRow.Controls.Add((Text-Label 'Earlier check'))
-$compareFrom=New-Object Windows.Forms.ComboBox; $compareFrom.DropDownStyle='DropDownList'; $compareFrom.Width=360; $compareRow.Controls.Add($compareFrom)
+$compareFrom=New-Object PCC.UiCombo; $compareFrom.DropDownStyle='DropDownList'; $compareFrom.Width=360; $compareRow.Controls.Add($compareFrom)
 $compareRow.Controls.Add((Text-Label 'Later check'))
-$compareTo=New-Object Windows.Forms.ComboBox; $compareTo.DropDownStyle='DropDownList'; $compareTo.Width=360; $compareRow.Controls.Add($compareTo)
+$compareTo=New-Object PCC.UiCombo; $compareTo.DropDownStyle='DropDownList'; $compareTo.Width=360; $compareRow.Controls.Add($compareTo)
 $compareActions=Panel-Flow; $historyBar.Controls.Add($compareActions)
 [void](Primary (Btn $compareActions 'Last two checks' { Select-Comparison $false; Compare-Audits 'Drives' } $false))
 [void](Btn $compareActions 'First vs latest' { Select-Comparison $true; Compare-Audits 'Drives' } $false)
@@ -519,7 +520,7 @@ $historyGrid=Grid-New; Tab-Layout $historyTab $historyGrid $historyBar
 # Software
 $softwareTab=Tab-New 'Software' 'Apps' 'Install or remove programs. Every change is recorded so you can see what it did.' 0xE71D 'Apps'; $softwareBar=Panel-Flow 'TopDown'; $softwareBar.WrapContents=$false
 $softwareRow=Panel-Flow; $softwareBar.Controls.Add($softwareRow); $softwareRow.Controls.Add((Text-Label 'App name or ID'))
-$package=New-Object Windows.Forms.ComboBox; $package.Width=280; $package.DropDownStyle='DropDown'
+$package=New-Object PCC.UiCombo; $package.Width=280; $package.DropDownStyle='DropDown'
 [void]$package.Items.AddRange([object[]]@('Git.Git','Microsoft.VisualStudioCode','astral-sh.uv','OpenJS.NodeJS.LTS','GitHub.cli','Microsoft.PowerShell','7zip.7zip','Valve.Steam','Unity.UnityHub','Docker.DockerDesktop'))
 $softwareRow.Controls.Add($package)
 [void](Btn $softwareRow 'Search' { Package-Search })
@@ -549,9 +550,9 @@ $pkgRow=Panel-Flow; $pkgBar.Controls.Add($pkgRow)
 $pkgRow.Controls.Add((Text-Label 'Filter'))
 $pkgFilter=Box-Input $pkgRow 200
 $pkgRow.Controls.Add((Text-Label 'Type'))
-$pkgEco=New-Object Windows.Forms.ComboBox; $pkgEco.DropDownStyle='DropDownList'; $pkgEco.Width=130; [void]$pkgEco.Items.AddRange(@('All','Python','Node','VS Code','.NET (NuGet)')); $pkgEco.SelectedIndex=0; $pkgRow.Controls.Add($pkgEco)
-$pkgScope=New-Object Windows.Forms.ComboBox; $pkgScope.DropDownStyle='DropDownList'; $pkgScope.Width=130; [void]$pkgScope.Items.AddRange(@('All places','Project','Global','Tool','User','Environment','Editor','Cache','Interpreter')); $pkgScope.SelectedIndex=0; $pkgRow.Controls.Add($pkgScope)
-$pkgShow=New-Object Windows.Forms.ComboBox; $pkgShow.DropDownStyle='DropDownList'; $pkgShow.Width=190; [void]$pkgShow.Items.AddRange(@('All packages','Several versions only')); $pkgShow.SelectedIndex=0; $pkgRow.Controls.Add($pkgShow)
+$pkgEco=New-Object PCC.UiCombo; $pkgEco.DropDownStyle='DropDownList'; $pkgEco.Width=130; [void]$pkgEco.Items.AddRange(@('All','Python','Node','VS Code','.NET (NuGet)')); $pkgEco.SelectedIndex=0; $pkgRow.Controls.Add($pkgEco)
+$pkgScope=New-Object PCC.UiCombo; $pkgScope.DropDownStyle='DropDownList'; $pkgScope.Width=130; [void]$pkgScope.Items.AddRange(@('All places','Project','Global','Tool','User','Environment','Editor','Cache','Interpreter')); $pkgScope.SelectedIndex=0; $pkgRow.Controls.Add($pkgScope)
+$pkgShow=New-Object PCC.UiCombo; $pkgShow.DropDownStyle='DropDownList'; $pkgShow.Width=190; [void]$pkgShow.Items.AddRange(@('All packages','Several versions only')); $pkgShow.SelectedIndex=0; $pkgRow.Controls.Add($pkgShow)
 $pkgRow2=Panel-Flow; $pkgBar.Controls.Add($pkgRow2)
 [void](Btn $pkgRow2 'Who uses it' { Show-PackageUsers } $false)
 [void](Btn $pkgRow2 'Measure size' { Measure-SelectedPackage } $false)
@@ -620,7 +621,7 @@ $projectRow2.Controls.Add((Text-Label 'External drive:' 10 $true))
 [void](Btn $projectRow2 'Copy / restore to C:...' { Start-ProjectRestore })
 [void](Btn $projectRow2 'Verify archive' { Start-ArchiveVerify })
 $projectRow3=Panel-Flow; $projectsBar.Controls.Add($projectRow3); $projectRow3.Controls.Add((Text-Label 'Show'))
-$projectView=New-Object Windows.Forms.ComboBox; $projectView.DropDownStyle='DropDownList'; $projectView.Width=170
+$projectView=New-Object PCC.UiCombo; $projectView.DropDownStyle='DropDownList'; $projectView.Width=170
 [void]$projectView.Items.AddRange([object[]]@('Projects','Archives')); $projectView.SelectedIndex=0; $projectRow3.Controls.Add($projectView)
 $projectRow3.Controls.Add((Text-Label 'Filter')); $projectFilter=Box-Input $projectRow3 220
 $projectInfo=Text-Label 'Click Scan projects to measure sizes and Git state (read-only).' 9; $projectRow3.Controls.Add($projectInfo)
@@ -691,7 +692,7 @@ $helpView=New-Object Windows.Forms.RichTextBox; $helpView.Dock='Fill'; $helpView
 $helpView.Add_LinkClicked({param($s,$e) if($e.LinkText -match '^https://'){Start-Process $e.LinkText}})
 $helpCmdBar=Panel-Flow; $helpCmdBar.Dock='Bottom'
 $helpCmdBar.Controls.Add((Text-Label 'Commands in this section'))
-$helpCmds=New-Object Windows.Forms.ComboBox; $helpCmds.DropDownStyle='DropDownList'; $helpCmds.Width=430; $helpCmds.Font=New-Object Drawing.Font('Consolas',9.5); $helpCmdBar.Controls.Add($helpCmds)
+$helpCmds=New-Object PCC.UiCombo; $helpCmds.DropDownStyle='DropDownList'; $helpCmds.Width=430; $helpCmds.Font=New-Object Drawing.Font('Consolas',9.5); $helpCmdBar.Controls.Add($helpCmds)
 [void](Btn $helpCmdBar 'Copy command' { Copy-HelpCommand } $false)
 [void](Btn $helpCmdBar 'Copy section text' { if($script:helpCurrent){[Windows.Forms.Clipboard]::SetText($script:helpCurrent.Body);$status.Text='Section copied to the clipboard.'} } $false)
 [void](Btn $helpCmdBar 'Open handbook file' { Open-Local (Get-HandbookPath) } $false)
@@ -775,13 +776,13 @@ function Refresh-ScheduleInfo {
 function Show-ScheduleDialog {
     $d=New-Object Windows.Forms.Form; $d.Text='Automatic storage check'; $d.Size=New-Object Drawing.Size(430,320); $d.StartPosition='CenterParent'; $d.Font=$font; $d.FormBorderStyle='FixedDialog'; $d.MaximizeBox=$false; $d.MinimizeBox=$false
     $l1=New-Object Windows.Forms.Label; $l1.Text='How often'; $l1.Location=New-Object Drawing.Point(20,24); $l1.AutoSize=$true
-    $freq=New-Object Windows.Forms.ComboBox; $freq.DropDownStyle='DropDownList'; [void]$freq.Items.AddRange(@('Weekly','Daily')); $freq.SelectedIndex=0; $freq.Location=New-Object Drawing.Point(140,20); $freq.Width=240
+    $freq=New-Object PCC.UiCombo; $freq.DropDownStyle='DropDownList'; [void]$freq.Items.AddRange(@('Weekly','Daily')); $freq.SelectedIndex=0; $freq.Location=New-Object Drawing.Point(140,20); $freq.Width=240
     $l2=New-Object Windows.Forms.Label; $l2.Text='Day'; $l2.Location=New-Object Drawing.Point(20,64); $l2.AutoSize=$true
-    $day=New-Object Windows.Forms.ComboBox; $day.DropDownStyle='DropDownList'; [void]$day.Items.AddRange(@('Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday')); $day.SelectedIndex=0; $day.Location=New-Object Drawing.Point(140,60); $day.Width=240
+    $day=New-Object PCC.UiCombo; $day.DropDownStyle='DropDownList'; [void]$day.Items.AddRange(@('Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday')); $day.SelectedIndex=0; $day.Location=New-Object Drawing.Point(140,60); $day.Width=240
     $l3=New-Object Windows.Forms.Label; $l3.Text='Time (HH:MM)'; $l3.Location=New-Object Drawing.Point(20,104); $l3.AutoSize=$true
-    $time=New-Object Windows.Forms.TextBox; $time.Text='12:30'; $time.Location=New-Object Drawing.Point(140,100); $time.Width=80
+    $time=New-Object PCC.UiTextBox; $time.Text='12:30'; $time.Location=New-Object Drawing.Point(140,100); $time.Width=80
     $l4=New-Object Windows.Forms.Label; $l4.Text='How thorough'; $l4.Location=New-Object Drawing.Point(20,144); $l4.AutoSize=$true
-    $scope=New-Object Windows.Forms.ComboBox; $scope.DropDownStyle='DropDownList'; [void]$scope.Items.AddRange(@('Quick (C: only, about a minute)','Full (all connected drives, slower)')); $scope.SelectedIndex=0; $scope.Location=New-Object Drawing.Point(140,140); $scope.Width=240
+    $scope=New-Object PCC.UiCombo; $scope.DropDownStyle='DropDownList'; [void]$scope.Items.AddRange(@('Quick (C: only, about a minute)','Full (all connected drives, slower)')); $scope.SelectedIndex=0; $scope.Location=New-Object Drawing.Point(140,140); $scope.Width=240
     $freq.Add_SelectedIndexChanged({ $day.Enabled=($freq.SelectedItem -eq 'Weekly') })
     $note=New-Object Windows.Forms.Label; $note.Text="Runs only while you are signed in. The check is read-only. It keeps your newest checks and warns you if space is low. A full check also reads the external drive when it is connected, and can take a long time on a slow disk."; $note.Location=New-Object Drawing.Point(20,184); $note.Size=New-Object Drawing.Size(380,40)
     $ok=New-Object Windows.Forms.Button; $ok.Text='Turn on'; $ok.DialogResult='OK'; $ok.Location=New-Object Drawing.Point(200,236); $ok.Size=New-Object Drawing.Size(90,32)
@@ -817,19 +818,19 @@ function Show-SetupWizard([bool]$firstRun=$true) {
     $script:wy=$y
     & $addLabel 'A few quick choices. You can change all of them later in Settings. Nothing is installed, and nothing runs in the background unless you tick it.' $false 44
     & $addLabel '1. Where do you keep development projects?' $true 22
-    $dev=New-Object Windows.Forms.TextBox; $dev.Text=[string]$s.DevRoot; $dev.Location=New-Object Drawing.Point(20,$script:wy); $dev.Width=440
+    $dev=New-Object PCC.UiTextBox; $dev.Text=[string]$s.DevRoot; $dev.Location=New-Object Drawing.Point(20,$script:wy); $dev.Width=440
     $browse=New-Object Windows.Forms.Button; $browse.Text='Browse...'; $browse.Location=New-Object Drawing.Point(470,($script:wy-2)); $browse.Size=New-Object Drawing.Size(90,28)
     $browse.Add_Click({ $fb=New-Object Windows.Forms.FolderBrowserDialog; if($fb.ShowDialog($d) -eq "OK"){ $dev.Text=$fb.SelectedPath } }.GetNewClosure())
     $d.Controls.AddRange(@($dev,$browse)); $script:wy+=34
     & $addLabel 'Not a developer? Leave it as it is: the folder is only used if it exists. Project, cache and package reports are based on it.' $false 40
     & $addLabel '2. Do you use an external drive for archives?' $true 22
     $letters=@(Get-ExternalCandidateLetters)
-    $ext=New-Object Windows.Forms.ComboBox; $ext.DropDownStyle='DropDownList'; [void]$ext.Items.Add('No external drive (or later)'); foreach($l in $letters){ [void]$ext.Items.Add("${l}:") }; $ext.SelectedIndex=0; $ext.Location=New-Object Drawing.Point(20,$script:wy); $ext.Width=240
+    $ext=New-Object PCC.UiCombo; $ext.DropDownStyle='DropDownList'; [void]$ext.Items.Add('No external drive (or later)'); foreach($l in $letters){ [void]$ext.Items.Add("${l}:") }; $ext.SelectedIndex=0; $ext.Location=New-Object Drawing.Point(20,$script:wy); $ext.Width=240
     if($letters -contains [string]$s.ExternalDrive.Letter){ $ext.SelectedItem="$($s.ExternalDrive.Letter):" }
     $d.Controls.Add($ext); $script:wy+=34
     & $addLabel 'The drive is used only after you register it (Settings), and only that exact device. Without one, the app works normally.' $false 40
     & $addLabel '3. Look' $true 22
-    $theme=New-Object Windows.Forms.ComboBox; $theme.DropDownStyle='DropDownList'; [void]$theme.Items.AddRange(@('Light','Dark')); $theme.SelectedItem=$(if([string]$s.Theme -eq 'Dark'){'Dark'}else{'Light'}); $theme.Location=New-Object Drawing.Point(20,$script:wy); $theme.Width=140
+    $theme=New-Object PCC.UiCombo; $theme.DropDownStyle='DropDownList'; [void]$theme.Items.AddRange(@('Light','Dark')); $theme.SelectedItem=$(if([string]$s.Theme -eq 'Dark'){'Dark'}else{'Light'}); $theme.Location=New-Object Drawing.Point(20,$script:wy); $theme.Width=140
     $d.Controls.Add($theme); $script:wy+=36
     $adv=New-Object Windows.Forms.CheckBox; $adv.Text='Show advanced pages (developer tools, history, system). Most people leave this off.'; $adv.Checked=[bool]$s.ShowAdvanced; $adv.Location=New-Object Drawing.Point(20,$script:wy); $adv.Size=New-Object Drawing.Size(584,24)
     $d.Controls.Add($adv); $script:wy+=36
@@ -1785,7 +1786,7 @@ function Show-DuplicateOptions {
         }
     }.GetNewClosure())
     $l2=New-Object Windows.Forms.Label; $l2.Text='Ignore files smaller than'; $l2.Location=New-Object Drawing.Point(20,314); $l2.AutoSize=$true
-    $size=New-Object Windows.Forms.ComboBox; $size.DropDownStyle='DropDownList'; [void]$size.Items.AddRange(@('1 MB','10 MB','100 MB')); $size.SelectedIndex=0; $size.Location=New-Object Drawing.Point(190,310); $size.Width=100
+    $size=New-Object PCC.UiCombo; $size.DropDownStyle='DropDownList'; [void]$size.Items.AddRange(@('1 MB','10 MB','100 MB')); $size.SelectedIndex=0; $size.Location=New-Object Drawing.Point(190,310); $size.Width=100
     $note=New-Object Windows.Forms.Label; $note.Text='Bigger limits are faster and show only the biggest wins.'; $note.Location=New-Object Drawing.Point(20,346); $note.Size=New-Object Drawing.Size(510,24)
     $ok=New-Object Windows.Forms.Button; $ok.Text='Search'; $ok.DialogResult='OK'; $ok.Location=New-Object Drawing.Point(330,386); $ok.Size=New-Object Drawing.Size(90,34)
     $cancel=New-Object Windows.Forms.Button; $cancel.Text='Cancel'; $cancel.DialogResult='Cancel'; $cancel.Location=New-Object Drawing.Point(430,386); $cancel.Size=New-Object Drawing.Size(90,34)
@@ -1805,7 +1806,7 @@ function Show-KeepRuleDialog([string[]]$roots) {
     $rNew=& $mk 'Keep the NEWEST copy' 90 $false
     $rShort=& $mk 'Keep the copy with the SHORTEST path' 118 $false
     $rFolder=& $mk 'Keep the copy in this folder when there is one (otherwise the oldest):' 146 $false
-    $pick=New-Object Windows.Forms.ComboBox; $pick.DropDownStyle='DropDownList'; foreach($r in $roots){ [void]$pick.Items.Add($r) }; if($pick.Items.Count){ $pick.SelectedIndex=0 }; $pick.Location=New-Object Drawing.Point(44,174); $pick.Width=470; $pick.Enabled=$false
+    $pick=New-Object PCC.UiCombo; $pick.DropDownStyle='DropDownList'; foreach($r in $roots){ [void]$pick.Items.Add($r) }; if($pick.Items.Count){ $pick.SelectedIndex=0 }; $pick.Location=New-Object Drawing.Point(44,174); $pick.Width=470; $pick.Enabled=$false
     $rFolder.Add_CheckedChanged({ $pick.Enabled=$rFolder.Checked }.GetNewClosure())
     $note=New-Object Windows.Forms.Label; $note.Text='Each file is compared again right before it is moved. Anything that changed since the search is left alone.'; $note.Location=New-Object Drawing.Point(20,224); $note.Size=New-Object Drawing.Size(510,40)
     $ok=New-Object Windows.Forms.Button; $ok.Text='Move extra copies'; $ok.DialogResult='OK'; $ok.Location=New-Object Drawing.Point(300,300); $ok.Size=New-Object Drawing.Size(130,34)
