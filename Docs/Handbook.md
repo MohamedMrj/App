@@ -88,7 +88,7 @@ The **status bar** at the bottom shows what is happening. While an operation run
 
 Buttons in the accent colour are the main action of a page. Red buttons delete something and always ask first.
 
-**Icons and cards.** Every button has an icon that hints at what it does (refresh, search, folder, trash, password, speed, Wi-Fi). Pages with many tools (Scripts, Wi-Fi, Dev tools, System) show them as **cards**: an icon, a plain name, a one-line explanation and small chips. **Safe** means it only reads, **Changes** means it asks first, **Admin** means Windows asks for permission once, and **Opens Settings** or **Opens folder** means it just opens a Windows page or a folder. A card with a blue outline is the page's main action; hover a card (or Tab to it and press Enter) to run it. Cards grey out while another task is running.
+**Icons and cards.** Every button has an icon that hints at what it does (refresh, search, folder, trash, password, speed, Wi-Fi). Pages with many tools (Scripts, Wi-Fi, Dev tools, System) show them as **cards**: an icon, a plain name, a one-line explanation and small chips. **Safe** means it only reads, **Changes** means it asks first, **Admin** means Windows asks for permission once, and **Opens Settings** or **Opens folder** means it just opens a Windows page or a folder. A card with a blue outline is the page's main action; hover a card (or Tab to it and press Enter) to run it. On pages that also show a list, the cards are compact (icon and name; hover for the explanation), and red means it deletes or removes something. Cards grey out while another task is running.
 
 ### Home
 

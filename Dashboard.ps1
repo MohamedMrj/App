@@ -162,7 +162,15 @@ $script:TilePaint={ param($s,$e)
         $fill=$(if(-not $on){$T.Bg}elseif($tag.Hover){$T.AccentSoft}else{$T.Surface})
         $b=New-Object Drawing.SolidBrush $fill; $g.FillPath($b,$path); $b.Dispose()
         $pen=New-Object Drawing.Pen $(if(($tag.Hover -or $tag.Primary) -and $on){$T.Accent}else{$T.Border}); $g.DrawPath($pen,$path); $pen.Dispose(); $path.Dispose()
-        $col=$(if($sc.Risk -eq 'Changes'){$T.Warn}else{$T.Accent}); $compact=($h -lt 100)
+        $col=$(if($sc.Risk -eq 'Danger'){$T.Bad}elseif($sc.Risk -eq 'Changes'){$T.Warn}else{$T.Accent}); $compact=($h -lt 100)
+        if($h -lt 60){
+            if(-not $tag.Badge -or $tag.BadgeTheme -ne $script:ThemeName){ if($tag.Badge){ $tag.Badge.Dispose() }; $tag.Badge=New-BadgeBitmap $tag.Glyph $col 34; $tag.BadgeTheme=$script:ThemeName }
+            $g.DrawImage($tag.Badge,10,[int](($h-34)/2))
+            $mf=New-Object Drawing.StringFormat; $mf.Trimming='EllipsisWord'; $mf.LineAlignment='Center'
+            $nf=New-Object Drawing.Font('Segoe UI Semibold',9.5); $nb=New-Object Drawing.SolidBrush $(if($on){$T.Ink}else{$T.Muted})
+            $g.DrawString($sc.Name,$nf,$nb,(New-Object Drawing.RectangleF(52,2,($w-60),($h-4))),$mf); $nf.Dispose(); $nb.Dispose(); $mf.Dispose()
+            return
+        }
         if(-not $tag.Badge -or $tag.BadgeTheme -ne $script:ThemeName){ if($tag.Badge){ $tag.Badge.Dispose() }; $tag.Badge=New-BadgeBitmap $tag.Glyph $col 46; $tag.BadgeTheme=$script:ThemeName }
         $g.DrawImage($tag.Badge,14,$(if($compact){16}else{14}))
         $ink=$(if($on){$T.Ink}else{$T.Muted})
@@ -173,7 +181,7 @@ $script:TilePaint={ param($s,$e)
         $g.DrawString($tag.Short,$df,$db,(New-Object Drawing.RectangleF(70,$(if($compact){34}else{46}),($w-82),$(if($compact){40}else{32}))),$sf); $df.Dispose(); $db.Dispose(); $sf.Dispose()
         if($compact){ return }
         $x=14
-        if($tag.Chip){ $x+=(Draw-Chip $g $tag.Chip $x ($h-29) $(if($sc.Risk -eq 'Changes'){$T.Warn}else{$T.Good}))+6 }
+        if($tag.Chip){ $x+=(Draw-Chip $g $tag.Chip $x ($h-29) $(if($sc.Risk -eq 'Danger'){$T.Bad}elseif($sc.Risk -eq 'Changes'){$T.Warn}else{$T.Good}))+6 }
         elseif($sc.Risk -eq 'Changes'){ $x+=(Draw-Chip $g 'Changes' $x ($h-29) $T.Warn)+6 } else { $x+=(Draw-Chip $g 'Safe' $x ($h-29) $T.Good)+6 }
         if($sc.Admin){ [void](Draw-Chip $g 'Admin' $x ($h-29) $T.Accent) }
         if($tag.Hover -and $on){ $rf=New-Object Drawing.Font('Segoe UI Semibold',9); $rb=New-Object Drawing.SolidBrush $T.Accent; $sfr=New-Object Drawing.StringFormat; $sfr.Alignment='Far'; $g.DrawString('Run  >',$rf,$rb,(New-Object Drawing.RectangleF(($w-90),($h-29),78,20)),$sfr); $rf.Dispose(); $rb.Dispose() }
@@ -195,6 +203,7 @@ function New-ScriptTile($s){
     $script:busyButtons.Add($p)
     $p
 }
+$script:scriptTip=New-Object Windows.Forms.ToolTip; $script:scriptTip.AutoPopDelay=20000; $script:scriptTip.InitialDelay=300
 # Generic action card (same look as the Scripts cards) for pages that used a row of plain buttons.
 $script:CardInfo=@{
     'Current connection'=@{G=0xE701;S='Signal, speed and channel of the Wi-Fi you are on, in plain words.'}
@@ -216,6 +225,72 @@ $script:CardInfo=@{
     'npm global packages'=@{G=0xE7B8;S='Packages installed globally with npm.'}
     'npm locations'=@{G=0xE8B7;S='Where npm keeps its cache and global packages.'}
     'VS Code extensions'=@{G=0xEA86;S='Extensions installed in VS Code.'}
+    'Check storage now'=@{G=0xE721;S='Quick check of drive C: and what uses the space.'}
+    'Full check (all drives)'=@{G=0xEDA2;S='Check every connected drive. Takes longer.'}
+    'Open report'=@{G=0xE9F9;S='Open the full report of the selected check.'}
+    'Last two checks'=@{G=0xE81C;S='Compare the two newest checks: what grew or shrank.'}
+    'First vs latest'=@{G=0xE8EB;S='Compare the very first check with the newest.'}
+    'Compare drives'=@{G=0xF0B2;S='How each drive changed between two checks.'}
+    'Compare folders'=@{G=0xE8B7;S='Which folders changed between two checks.'}
+    'Compare apps'=@{G=0xE71D;S='Which apps changed between two checks.'}
+    'List all checks'=@{G=0xE8FD;S='Every storage check this app has recorded.'}
+    'Search'=@{G=0xE721;S='Look up an app by name or ID.'}
+    'Details'=@{G=0xE946;S='Show what is known about the selected item.'}
+    'Install'=@{G=0xE896;S='Install the selected app. Recorded and asks first.';R='Changes'}
+    'Uninstall'=@{G=0xE74D;S='Remove the selected item. Asks first.';R='Danger'}
+    'Install history'=@{G=0xE81C;S='Open the log of what was installed through the app.';C='Opens folder'}
+    'Find leftovers'=@{G=0xE721;S='Look for files left behind by removed apps.'}
+    'Scan packages'=@{G=0xE72C;S='Find libraries and tools used by your projects.'}
+    'Who uses it'=@{G=0xE946;S='Which projects use the selected package.'}
+    'Measure size'=@{G=0xEDA2;S='How much space the selected package takes.'}
+    'Check online (optional)'=@{G=0xE774;S='Ask the internet if a newer version exists.'}
+    'Update'=@{G=0xE895;S='Update the selected package. Asks first.';R='Changes'}
+    'Open folder'=@{G=0xE8B7;S='Open the selected item in File Explorer.'}
+    'Copy list'=@{G=0xE8C8;S='Copy the package list to the clipboard.'}
+    'Find junk files'=@{G=0xEA99;S='Look for temporary files that are safe to remove.'}
+    'Find duplicate files'=@{G=0xE8C8;S='Look for identical copies of the same file.'}
+    'Refresh list'=@{G=0xE72C;S='Reload the list.'}
+    'Preview selected'=@{G=0xE7B3;S='See what removing the selection would do. Nothing is deleted.'}
+    'Delete selected'=@{G=0xE74D;S='Delete the selected items. Always asks first.';R='Danger'}
+    'Open selected folder'=@{G=0xE8B7;S='Open the selected folder in File Explorer.'}
+    'History'=@{G=0xE81C;S='Open the log of earlier cleanups.';C='Opens folder'}
+    'Verify paths'=@{G=0xE73E;S='Check that caches and SDKs are where they should be.'}
+    'Set offline-safe C: paths'=@{G=0xE90F;S='Point tools to C: so they work without the external drive.';R='Changes'}
+    'Open configuration'=@{G=0xE713;S='Open the folder with the app settings.';C='Opens folder'}
+    'Open projects'=@{G=0xE8B7;S='Open your projects folder.';C='Opens folder'}
+    'Open caches'=@{G=0xE8B7;S='Open the package cache folder.';C='Opens folder'}
+    'Open active SSD projects'=@{G=0xE8B7;S='Open the folder with your active projects.';C='Opens folder'}
+    'WSL status'=@{G=0xE756;S='Show the Linux subsystem version and distributions.'}
+    'Scan projects'=@{G=0xE72C;S='Measure every project: size and Git status.'}
+    'New local folder'=@{G=0xE8F4;S='Create a new empty project folder.';R='Changes'}
+    'Open in VS Code'=@{G=0xE943;S='Open the selected project in VS Code.'}
+    'Restore dependencies'=@{G=0xEBD3;S='Reinstall packages (node_modules, .venv) for the project.';R='Changes'}
+    'What projects depend on'=@{G=0xE8FD;S='Which packages the selected project depends on.'}
+    'Delete project...'=@{G=0xE74D;S='Delete the whole project folder. Shows a plan first.';R='Danger'}
+    'Archive to external drive...'=@{G=0xE8A7;S='Move an old project to the external drive.';R='Changes'}
+    'Remove local copy...'=@{G=0xE74D;S='Delete the C: copy of an archived project.';R='Danger'}
+    'Copy / restore to C:...'=@{G=0xE896;S='Bring an archived project back to C:.';R='Changes'}
+    'Verify archive'=@{G=0xE73E;S='Check the archived copy is complete and intact.'}
+    'Register connected drive'=@{G=0xEDA2;S='Tell the app which external drive is your archive drive.';R='Changes'}
+    'Open archive folder'=@{G=0xE8B7;S='Open the archive folder on the external drive.';C='Opens folder'}
+    'Create desktop shortcut'=@{G=0xE71B;S='Put a start icon for this app on your desktop.';R='Changes'}
+    'Import old D: history'=@{G=0xE896;S='Bring in earlier storage checks from the old drive.';R='Changes'}
+    'Run self-test'=@{G=0xE73E;S='Test that this app works on this PC.'}
+    'Open logs'=@{G=0xE81C;S='Open the folder with the app logs.';C='Opens folder'}
+    'Tidy old storage checks'=@{G=0xE74D;S='Remove old storage checks you no longer need. Asks first.';R='Changes'}
+    'Run setup again'=@{G=0xE713;S='Open the first-time setup wizard again.'}
+    'Copy AI instructions'=@{G=0xE8C8;S='Copy rules to paste into an AI assistant.'}
+    'Set up...'=@{G=0xE916;S='Schedule an automatic read-only storage check.';R='Changes'}
+    'Turn off'=@{G=0xE7E8;S='Stop the automatic storage check.';R='Changes'}
+    'Run check now'=@{G=0xE768;S='Run the scheduled check right now.'}
+    'Refresh list '=@{G=0xE72C;S=''}
+    'Turn off selected'=@{G=0xE7E8;S='Stop the selected program starting with Windows. Reversible.';R='Changes'}
+    'Turn on selected'=@{G=0xE768;S='Let the selected program start with Windows again.';R='Changes'}
+    'Windows startup settings'=@{G=0xE713;S='Open the Windows startup apps page.';C='Opens Settings'}
+    'Start live signal'=@{G=0xE9D9;S='Graph your signal strength every 2 seconds while you move around.'}
+    'Show password...'=@{G=0xE8D7;S='Show the password of the saved network you selected.'}
+    'Forget network...'=@{G=0xE74D;S='Remove the selected saved network from this PC.';R='Danger'}
+    'Signal history file'=@{G=0xE81C;S='Open the saved log of your signal over time.'}
     'Health check'=@{G=0xE95E;S='Quick overall check of disk, memory and updates.'}
     'Installed apps'=@{G=0xE71D;S='Open Windows list of installed apps.';C='Opens Settings'}
     'Storage settings'=@{G=0xEDA2;S='Open Windows Storage Sense settings.';C='Opens Settings'}
@@ -231,9 +306,9 @@ $script:CardInfo=@{
 function Add-ActionCard($parent,[string]$text,[scriptblock]$action,[bool]$lock=$true){
     $i=@{G=0xE9CE;S='';R='ReadOnly';A=$false;C=$null}; if($script:CardInfo.ContainsKey($text)){ foreach($k in $script:CardInfo[$text].Keys){ $i[$k]=$script:CardInfo[$text][$k] } }
     $risk=$i.R
-    $compact=($parent.Name -in 'wifirow','devrow')
+    $compact=($parent.Name -eq 'devrow')
     $pseudo=[pscustomobject]@{Name=($text -replace '\.\.\.$','');Risk=$risk;Admin=[bool]$i.A}
-    $p=New-Object Windows.Forms.Panel; $p.Size=$(if($compact){New-Object Drawing.Size(272,76)}else{New-Object Drawing.Size(340,118)})
+    $p=New-Object Windows.Forms.Panel; $p.Size=$(if($parent.Name -eq 'bigrow'){New-Object Drawing.Size(340,118)}elseif($compact){New-Object Drawing.Size(272,76)}else{New-Object Drawing.Size(200,54)})
     $p.Margin=New-Object Windows.Forms.Padding(6); $p.Cursor=[Windows.Forms.Cursors]::Hand; $p.TabStop=$true; $p.Name='scripttile'
     Enable-DoubleBuffer $p
     $p.Tag=@{Script=$pseudo;Glyph=[int]$i.G;Short=$i.S;Chip=$i.C;Action=$action;Primary=$false;Hover=$false;Badge=$null;BadgeTheme=''}
@@ -246,6 +321,7 @@ function Add-ActionCard($parent,[string]$text,[scriptblock]$action,[bool]$lock=$
     $p.Add_Click({ param($c,$e) try{ if($c.Enabled){ & $c.Tag.Action } }catch{ Alert $_.Exception.Message } })
     $p.Add_KeyDown({ param($c,$e) if($e.KeyCode -in 'Return','Space'){ $e.Handled=$true; try{ if($c.Enabled){ & $c.Tag.Action } }catch{ Alert $_.Exception.Message } } })
     $parent.Controls.Add($p)
+    if($i.S){ try{ $script:scriptTip.SetToolTip($p,$i.S) }catch{} }
     if($lock){ $script:busyButtons.Add($p) }
     $p
 }
@@ -397,13 +473,15 @@ function Tab-New([string]$name,[string]$title='',[string]$subtitle='',[int]$icon
 }
 # Grids and other content sit on a rounded card.
 function Align-Toolbar($panel){
+    $cardH=0; foreach($c in $panel.Controls){ if($c.Name -eq 'scripttile'){ $cardH=$c.Height; break } }
+    $extra=$(if($cardH){[int](($cardH-36)/2)}else{0})
     # Controls in a flow toolbar are top-aligned: give labels, inputs and
     # drop-downs the margins that centre them against the 36 px buttons.
     foreach($c in $panel.Controls){
         if($c -is [Windows.Forms.FlowLayoutPanel]){ Align-Toolbar $c }
-        elseif($c -is [Windows.Forms.ComboBox]){ $c.Margin=New-Object Windows.Forms.Padding(4,6,10,4) }
-        elseif($c -is [Windows.Forms.TextBox]){ $c.Margin=New-Object Windows.Forms.Padding(4,9,10,4) }
-        elseif($c -is [Windows.Forms.Label] -and $c.Name -ne 'muted' -and $c.Font.Size -ge 10 -and $c.Font.Size -lt 14){ $c.Margin=New-Object Windows.Forms.Padding(8,12,2,4) }
+        elseif($c -is [Windows.Forms.ComboBox]){ $c.Margin=New-Object Windows.Forms.Padding(4,(6+$extra),10,4) }
+        elseif($c -is [Windows.Forms.TextBox]){ $c.Margin=New-Object Windows.Forms.Padding(4,(9+$extra),10,4) }
+        elseif($c -is [Windows.Forms.Label] -and $c.Name -ne 'muted' -and $c.Font.Size -ge 10 -and $c.Font.Size -lt 14){ $c.Margin=New-Object Windows.Forms.Padding(8,(12+$extra),2,4) }
     }
 }
 function Tab-Layout($tab,$content,$toolbar){
@@ -551,12 +629,12 @@ $homeScroll.Add_Resize({ param($s,$e) $homeGrid.Width=$s.ClientSize.Width })
 $actionTiles.Add_Resize({ param($s,$e) $w=[Math]::Max(160,[int][Math]::Floor(($s.ClientSize.Width-5*12-6)/5)); foreach($b in $s.Controls){ $b.Width=$w } })
 # Storage: browse folders by size, plus the detailed views of any storage check.
 $reportsTab=Tab-New 'Storage & reports' 'Storage' 'See which folders use your disk space. Double-click a folder to look inside.' 0xEDA2 'Storage'; $reportsBar=Panel-Flow
-[void](Primary (Btn $reportsBar 'Check storage now' { Run-Audit $true }))
-[void](Btn $reportsBar 'Full check (all drives)' { Run-Audit })
+[void](Primary (Add-ActionCard $reportsBar 'Check storage now' { Run-Audit $true }))
+[void](Add-ActionCard $reportsBar 'Full check (all drives)' { Run-Audit })
 $reportsBar.Controls.Add((Text-Label 'Results from'))
 $reportPick=New-Object PCC.UiCombo; $reportPick.DropDownStyle='DropDownList'; $reportPick.Width=330; $reportsBar.Controls.Add($reportPick)
 $reportGrid=Grid-New
-[void](Btn $reportsBar 'Open report' { if($script:selectedAudit){Show-HtmlReport 'Storage check report' (Join-Path $script:selectedAudit 'Report.html')}else{throw 'No storage check yet. Click Check storage now.'} } $false)
+[void](Add-ActionCard $reportsBar 'Open report' { if($script:selectedAudit){Show-HtmlReport 'Storage check report' (Join-Path $script:selectedAudit 'Report.html')}else{throw 'No storage check yet. Click Check storage now.'} } $false)
 $viewBar=Panel-Flow; $viewBar.Controls.Add((Text-Label 'Show'))
 $viewPick=New-Object PCC.UiCombo; $viewPick.DropDownStyle='DropDownList'; $viewPick.Width=190
 [void]$viewPick.Items.AddRange([object[]]@('Browse folders','Largest folders','Largest files','Cache locations','Folder changes','Application changes','Installed applications','Scan issues','Drive history'))
@@ -649,12 +727,12 @@ $compareFrom=New-Object PCC.UiCombo; $compareFrom.DropDownStyle='DropDownList'; 
 $compareRow.Controls.Add((Text-Label 'Later check'))
 $compareTo=New-Object PCC.UiCombo; $compareTo.DropDownStyle='DropDownList'; $compareTo.Width=360; $compareRow.Controls.Add($compareTo)
 $compareActions=Panel-Flow; $historyBar.Controls.Add($compareActions)
-[void](Primary (Btn $compareActions 'Last two checks' { Select-Comparison $false; Compare-Audits 'Drives' } $false))
-[void](Btn $compareActions 'First vs latest' { Select-Comparison $true; Compare-Audits 'Drives' } $false)
-[void](Btn $compareActions 'Compare drives' { Compare-Audits 'Drives' } $false)
-[void](Btn $compareActions 'Compare folders' { Compare-Audits 'Folders' } $false)
-[void](Btn $compareActions 'Compare apps' { Compare-Audits 'Apps' } $false)
-[void](Btn $compareActions 'List all checks' { Show-AuditRuns } $false)
+[void](Primary (Add-ActionCard $compareActions 'Last two checks' { Select-Comparison $false; Compare-Audits 'Drives' } $false))
+[void](Add-ActionCard $compareActions 'First vs latest' { Select-Comparison $true; Compare-Audits 'Drives' } $false)
+[void](Add-ActionCard $compareActions 'Compare drives' { Compare-Audits 'Drives' } $false)
+[void](Add-ActionCard $compareActions 'Compare folders' { Compare-Audits 'Folders' } $false)
+[void](Add-ActionCard $compareActions 'Compare apps' { Compare-Audits 'Apps' } $false)
+[void](Add-ActionCard $compareActions 'List all checks' { Show-AuditRuns } $false)
 $nameRow=Panel-Flow; $historyBar.Controls.Add($nameRow)
 $nameRow.Controls.Add((Text-Label 'Name for the later check'))
 $auditNameInput=Box-Input $nameRow 290
@@ -668,17 +746,17 @@ $softwareRow=Panel-Flow; $softwareBar.Controls.Add($softwareRow); $softwareRow.C
 $package=New-Object PCC.UiCombo; $package.Width=280; $package.DropDownStyle='DropDown'
 [void]$package.Items.AddRange([object[]]@('Git.Git','Microsoft.VisualStudioCode','astral-sh.uv','OpenJS.NodeJS.LTS','GitHub.cli','Microsoft.PowerShell','7zip.7zip','Valve.Steam','Unity.UnityHub','Docker.DockerDesktop'))
 $softwareRow.Controls.Add($package)
-[void](Btn $softwareRow 'Search' { Package-Search })
-[void](Btn $softwareRow 'Details' { Package-Details })
-[void](Primary (Btn $softwareRow 'Install' { Package-Action 'install' }))
-[void](Btn $softwareRow 'Uninstall' { Package-Action 'uninstall' })
+[void](Add-ActionCard $softwareRow 'Search' { Package-Search })
+[void](Add-ActionCard $softwareRow 'Details' { Package-Details })
+[void](Primary (Add-ActionCard $softwareRow 'Install' { Package-Action 'install' }))
+[void](Add-ActionCard $softwareRow 'Uninstall' { Package-Action 'uninstall' })
 $locRow=Panel-Flow; $softwareBar.Controls.Add($locRow); $locRow.Controls.Add((Text-Label 'Install folder (optional)'))
 $location=Box-Input $locRow 300
 [void](Btn $locRow 'Browse' { $d=New-Object Windows.Forms.FolderBrowserDialog; if($d.ShowDialog() -eq 'OK'){$location.Text=$d.SelectedPath};$d.Dispose() } $false)
-[void](Btn $locRow 'Install history' { Open-Local (Join-Path $root 'Logs\Installations') } $false)
+[void](Add-ActionCard $locRow 'Install history' { Open-Local (Join-Path $root 'Logs\Installations') } $false)
 $appRow=Panel-Flow; $softwareBar.Controls.Add($appRow)
 $appRow.Controls.Add((Text-Label 'Installed on this PC' 11 $true))
-[void](Btn $appRow 'Find leftovers' { Start-LeftoverScan })
+[void](Add-ActionCard $appRow 'Find leftovers' { Start-LeftoverScan })
 $appRow.Controls.Add((Text-Label 'Filter'))
 $appFilter=Box-Input $appRow 220
 $appSystem=New-Object Windows.Forms.CheckBox; $appSystem.Text='Include Windows built-in apps'; $appSystem.AutoSize=$true; $appSystem.Margin=New-Object Windows.Forms.Padding(10,12,4,4); $appRow.Controls.Add($appSystem)
@@ -689,9 +767,9 @@ $softwareGrid=Grid-New; Tab-Layout $softwareTab $softwareGrid $softwareBar
 $softwareGrid.Add_SelectionChanged({ try{ if($softwareGrid.SelectedRows.Count -eq 1){ $script:uninstallSource='row' }; Update-AppUses }catch{} })
 $package.Add_TextChanged({ $script:uninstallSource='id' })
 # Packages: everything installed for coding projects (read-only inventory)
-$packagesTab=Tab-New 'Packages' 'Packages' 'Libraries and tools installed for your coding projects on this whole PC. Looking is read-only. Update and Uninstall use the package''s own tool, show a preview and ask first.' 0xE7B8 'Packages'; $pkgBar=Panel-Flow 'TopDown'; $pkgBar.WrapContents=$false
+$packagesTab=Tab-New 'Packages' 'Packages' 'Libraries and tools used by your projects. Looking is read-only; Update and Uninstall ask first.' 0xE7B8 'Packages'; $pkgBar=Panel-Flow 'TopDown'; $pkgBar.WrapContents=$false
 $pkgRow=Panel-Flow; $pkgBar.Controls.Add($pkgRow)
-[void](Primary (Btn $pkgRow 'Scan packages' { Start-PackageScan }))
+[void](Primary (Add-ActionCard $pkgRow 'Scan packages' { Start-PackageScan }))
 $pkgRow.Controls.Add((Text-Label 'Filter'))
 $pkgFilter=Box-Input $pkgRow 200
 $pkgRow.Controls.Add((Text-Label 'Type'))
@@ -699,13 +777,13 @@ $pkgEco=New-Object PCC.UiCombo; $pkgEco.DropDownStyle='DropDownList'; $pkgEco.Wi
 $pkgScope=New-Object PCC.UiCombo; $pkgScope.DropDownStyle='DropDownList'; $pkgScope.Width=130; [void]$pkgScope.Items.AddRange(@('All places','Project','Global','Tool','User','Environment','Editor','Cache','Interpreter')); $pkgScope.SelectedIndex=0; $pkgRow.Controls.Add($pkgScope)
 $pkgShow=New-Object PCC.UiCombo; $pkgShow.DropDownStyle='DropDownList'; $pkgShow.Width=190; [void]$pkgShow.Items.AddRange(@('All packages','Several versions only')); $pkgShow.SelectedIndex=0; $pkgRow.Controls.Add($pkgShow)
 $pkgRow2=Panel-Flow; $pkgBar.Controls.Add($pkgRow2)
-[void](Btn $pkgRow2 'Who uses it' { Show-PackageUsers } $false)
-[void](Btn $pkgRow2 'Measure size' { Measure-SelectedPackage } $false)
-[void](Btn $pkgRow2 'Check online (optional)' { Check-PackageOnline } $false)
-[void](Btn $pkgRow2 'Update' { Start-PackageAction 'Update' } $true)
-[void](Btn $pkgRow2 'Uninstall' { Start-PackageAction 'Uninstall' } $true)
-[void](Btn $pkgRow2 'Open folder' { Open-SelectedPackageFolder } $false)
-[void](Btn $pkgRow2 'Copy list' { Copy-PackageList } $false)
+[void](Add-ActionCard $pkgRow2 'Who uses it' { Show-PackageUsers } $false)
+[void](Add-ActionCard $pkgRow2 'Measure size' { Measure-SelectedPackage } $false)
+[void](Add-ActionCard $pkgRow2 'Check online (optional)' { Check-PackageOnline } $false)
+[void](Add-ActionCard $pkgRow2 'Update' { Start-PackageAction 'Update' } $true)
+[void](Add-ActionCard $pkgRow2 'Uninstall' { Start-PackageAction 'Uninstall' } $true)
+[void](Add-ActionCard $pkgRow2 'Open folder' { Open-SelectedPackageFolder } $false)
+[void](Add-ActionCard $pkgRow2 'Copy list' { Copy-PackageList } $false)
 $pkgInfo=Text-Label 'Click Scan packages to read what is installed.' 9; $pkgBar.Controls.Add($pkgInfo)
 $pkgBar.Controls.Add((Text-Label 'Project = inside a project (.venv, node_modules). Global = installed for the whole user. Tool = a uv or pipx tool. User = pip --user. Environment = a conda environment. Cache = downloaded copies kept by a package manager (not necessarily in use). Status compares only versions found on this PC; nothing is looked up online unless you click Check online.' 9))
 $pkgGrid=Grid-New; Tab-Layout $packagesTab $pkgGrid $pkgBar
@@ -713,16 +791,16 @@ $pkgGrid=Grid-New; Tab-Layout $packagesTab $pkgGrid $pkgBar
 $cleanupTab=Tab-New 'Cleanup' 'Clean up' 'Free up space safely. Nothing is deleted until you confirm.' 0xEA99 'Clean up'; $cleanupBar=Panel-Flow 'TopDown'; $cleanupBar.WrapContents=$false
 $junkRow=Panel-Flow; $cleanupBar.Controls.Add($junkRow)
 $junkRow.Controls.Add((Text-Label 'Everyday junk' 11 $true))
-[void](Primary (Btn $junkRow 'Find junk files' { Start-JunkPreview }))
-[void](Btn $junkRow 'Find duplicate files' { Start-DuplicateScan })
+[void](Primary (Add-ActionCard $junkRow 'Find junk files' { Start-JunkPreview }))
+[void](Add-ActionCard $junkRow 'Find duplicate files' { Start-DuplicateScan })
 $junkRow.Controls.Add((Text-Label 'Junk: temporary files older than 2 days and the Recycle Bin. Duplicates: identical large files in your personal folders. You always see the result first.' 9))
 $cleanRow=Panel-Flow; $cleanupBar.Controls.Add($cleanRow)
 $cleanRow.Controls.Add((Text-Label 'Project folders that can be rebuilt' 11 $true))
-[void](Btn $cleanRow 'Refresh list' { Refresh-Cleanup } $false)
-[void](Btn $cleanRow 'Preview selected' { Cleanup-Action $false })
-$cleanDelete=Btn $cleanRow 'Delete selected' { Cleanup-Action $true }; Set-ButtonRole $cleanDelete 'danger'; Set-BtnIcon $cleanDelete
-[void](Btn $cleanRow 'Open selected folder' { Open-Local (Selected-Candidate) } $false)
-[void](Btn $cleanRow 'History' { Open-Local (Join-Path $root 'Logs\Cleanup') } $false)
+[void](Add-ActionCard $cleanRow 'Refresh list' { Refresh-Cleanup } $false)
+[void](Add-ActionCard $cleanRow 'Preview selected' { Cleanup-Action $false })
+$cleanDelete=Add-ActionCard $cleanRow 'Delete selected' { Cleanup-Action $true }
+[void](Add-ActionCard $cleanRow 'Open selected folder' { Open-Local (Selected-Candidate) } $false)
+[void](Add-ActionCard $cleanRow 'History' { Open-Local (Join-Path $root 'Logs\Cleanup') } $false)
 $cleanupBar.Controls.Add((Text-Label 'These are node_modules, .venv and Unity Library folders found by your latest storage check. Select one, click Preview, then Delete. Deleting is permanent: close the related programs first.' 9))
 $cleanupGrid=Grid-New; Tab-Layout $cleanupTab $cleanupGrid $cleanupBar
 # Summary: how much could be freed, largest candidates as bars.
@@ -737,34 +815,34 @@ Add-BelowToolbar $cleanupTab $cleanSummary
 # Development configuration
 $configTab=Tab-New 'Development' 'Developer setup' 'Where your package caches, SDKs and WSL live' 0xE943 'Developer'; $configBar=Panel-Flow 'TopDown'; $configBar.WrapContents=$false
 $configRow=Panel-Flow; $configBar.Controls.Add($configRow)
-[void](Primary (Btn $configRow 'Verify paths' { Refresh-Config } $false))
-[void](Btn $configRow 'Set offline-safe C: paths' { Restore-DevelopmentPaths })
-[void](Btn $configRow 'Open configuration' { Open-Local (Join-Path $root 'Configuration') } $false)
-[void](Btn $configRow 'Open projects' { Open-Local ((Get-PccSettings).ExternalProjectRoots | Select-Object -First 1) } $false)
-[void](Btn $configRow 'Open caches' { Open-Local (Join-Path (Get-PccSettings).DevRoot 'Caches') } $false)
+[void](Primary (Add-ActionCard $configRow 'Verify paths' { Refresh-Config } $false))
+[void](Add-ActionCard $configRow 'Set offline-safe C: paths' { Restore-DevelopmentPaths })
+[void](Add-ActionCard $configRow 'Open configuration' { Open-Local (Join-Path $root 'Configuration') } $false)
+[void](Add-ActionCard $configRow 'Open projects' { Open-Local ((Get-PccSettings).ExternalProjectRoots | Select-Object -First 1) } $false)
+[void](Add-ActionCard $configRow 'Open caches' { Open-Local (Join-Path (Get-PccSettings).DevRoot 'Caches') } $false)
 $configRow2=Panel-Flow; $configBar.Controls.Add($configRow2)
-[void](Btn $configRow2 'Open active SSD projects' { Open-Local (Get-PccSettings).ActiveProjectRoots[0] } $false)
-[void](Btn $configRow2 'WSL status' { Start-Task 'WSL status' '& wsl.exe --version; & wsl.exe --status; & wsl.exe --list --all --verbose' $null '' $false $true })
+[void](Add-ActionCard $configRow2 'Open active SSD projects' { Open-Local (Get-PccSettings).ActiveProjectRoots[0] } $false)
+[void](Add-ActionCard $configRow2 'WSL status' { Start-Task 'WSL status' '& wsl.exe --version; & wsl.exe --status; & wsl.exe --list --all --verbose' $null '' $false $true })
 $configBar.Controls.Add((Text-Label 'Expected vs persistent user environment variables. Restore configured paths only when needed. It backs up values and does not migrate files.' 9))
 $configGrid=Grid-New; Tab-Layout $configTab $configGrid $configBar
 # Projects and tool inventory
 $projectsTab=Tab-New 'Projects' 'Projects' 'Your code projects: size and Git status. Move old ones to the external drive to free space.' 0xE8B7 'Projects'; $projectsBar=Panel-Flow 'TopDown'; $projectsBar.WrapContents=$false
 $projectRow=Panel-Flow; $projectsBar.Controls.Add($projectRow)
-[void](Primary (Btn $projectRow 'Scan projects' { Scan-Projects }))
-[void](Btn $projectRow 'New local folder' { New-ProjectFolder })
+[void](Primary (Add-ActionCard $projectRow 'Scan projects' { Scan-Projects }))
+[void](Add-ActionCard $projectRow 'New local folder' { New-ProjectFolder })
 $projectRow.Controls.Add((Text-Label 'Selected project:' 10 $true))
-[void](Btn $projectRow 'Open folder' { Open-Local (Selected-Project).Path } $false)
-[void](Btn $projectRow 'Open in VS Code' { Open-ProjectCode } $false)
-[void](Btn $projectRow 'Details' { Show-ProjectDetails } $false)
-[void](Btn $projectRow 'Restore dependencies' { Restore-ProjectDependencies })
-[void](Btn $projectRow 'What projects depend on' { $tabs.SelectedTab=$devToolsTab; Start-DependencyScan })
-$deleteProjectBtn=Btn $projectRow 'Delete project...' { Start-DeleteProject }; Set-ButtonRole $deleteProjectBtn 'danger'; Set-BtnIcon $deleteProjectBtn
+[void](Add-ActionCard $projectRow 'Open folder' { Open-Local (Selected-Project).Path } $false)
+[void](Add-ActionCard $projectRow 'Open in VS Code' { Open-ProjectCode } $false)
+[void](Add-ActionCard $projectRow 'Details' { Show-ProjectDetails } $false)
+[void](Add-ActionCard $projectRow 'Restore dependencies' { Restore-ProjectDependencies })
+[void](Add-ActionCard $projectRow 'What projects depend on' { $tabs.SelectedTab=$devToolsTab; Start-DependencyScan })
+$deleteProjectBtn=Add-ActionCard $projectRow 'Delete project...' { Start-DeleteProject }
 $projectRow2=Panel-Flow; $projectsBar.Controls.Add($projectRow2)
 $projectRow2.Controls.Add((Text-Label 'External drive:' 10 $true))
-[void](Btn $projectRow2 'Archive to external drive...' { Start-ArchivePreflight })
-[void](Btn $projectRow2 'Remove local copy...' { Start-RemoveSource })
-[void](Btn $projectRow2 'Copy / restore to C:...' { Start-ProjectRestore })
-[void](Btn $projectRow2 'Verify archive' { Start-ArchiveVerify })
+[void](Add-ActionCard $projectRow2 'Archive to external drive...' { Start-ArchivePreflight })
+[void](Add-ActionCard $projectRow2 'Remove local copy...' { Start-RemoveSource })
+[void](Add-ActionCard $projectRow2 'Copy / restore to C:...' { Start-ProjectRestore })
+[void](Add-ActionCard $projectRow2 'Verify archive' { Start-ArchiveVerify })
 $projectRow3=Panel-Flow; $projectsBar.Controls.Add($projectRow3); $projectRow3.Controls.Add((Text-Label 'Show'))
 $projectView=New-Object PCC.UiCombo; $projectView.DropDownStyle='DropDownList'; $projectView.Width=170
 [void]$projectView.Items.AddRange([object[]]@('Projects','Archives')); $projectView.SelectedIndex=0; $projectRow3.Controls.Add($projectView)
@@ -804,20 +882,20 @@ $devToolsGrid=Grid-New; Tab-Layout $devToolsTab $devToolsGrid $devToolsBar
 $systemTab=Tab-New 'System' 'System' 'Windows settings, maintenance and optimization' 0xE7F4 'System'; $systemBar=Panel-Flow 'TopDown'; $systemBar.WrapContents=$false
 $systemBody=Panel-Flow 'TopDown'; $systemBody.AutoSize=$false; $systemBody.WrapContents=$false; $systemBody.AutoScroll=$true
 $systemBody.Controls.Add((Text-Label 'Windows controls' 16 $true))
-$sysRow=Panel-Flow; $systemBody.Controls.Add($sysRow)
+$sysRow=Panel-Flow; $sysRow.Name='bigrow'; $systemBody.Controls.Add($sysRow)
 [void](Primary (Add-ActionCard $sysRow 'Health check' { Start-HealthCheck } $false))
 [void](Add-ActionCard $sysRow 'Installed apps' { Start-Process 'ms-settings:appsfeatures' } $false)
 [void](Add-ActionCard $sysRow 'Storage settings' { Start-Process 'ms-settings:storagesense' } $false)
 [void](Add-ActionCard $sysRow 'Windows Update' { Start-Process 'ms-settings:windowsupdate' } $false)
 [void](Add-ActionCard $sysRow 'Startup apps' { Start-Process 'ms-settings:startupapps' } $false)
 $systemBody.Controls.Add((Text-Label 'Windows optimization (optional; normally leave alone)' 15 $true))
-$optRow=Panel-Flow; $systemBody.Controls.Add($optRow)
+$optRow=Panel-Flow; $optRow.Name='bigrow'; $systemBody.Controls.Add($optRow)
 [void](Add-ActionCard $optRow 'Preview optimization' { Start-Optimize $false })
 [void](Add-ActionCard $optRow 'Apply optimization' { Start-Optimize $true })
 [void](Add-ActionCard $optRow 'Optimization logs' { Open-Local (Join-Path $env:LOCALAPPDATA 'WindowsOptimization') } $false)
 $systemBody.Controls.Add((Text-Label 'The optimization tool runs with administrator rights (one Windows prompt), shows its result in a window when it finishes, and preserves the existing restore-point safeguard.' 9))
 $systemBody.Controls.Add((Text-Label 'Portable tools and inventory' 15 $true))
-$toolsRow=Panel-Flow; $systemBody.Controls.Add($toolsRow)
+$toolsRow=Panel-Flow; $toolsRow.Name='bigrow'; $systemBody.Controls.Add($toolsRow)
 [void](Add-ActionCard $toolsRow 'Portable apps folder' { Open-Local (Join-Path (Split-Path -Parent (Get-PccSettings).DevRoot) 'Software\Portable') } $false)
 [void](Add-ActionCard $toolsRow 'Original baseline inventory' { Open-Local (Join-Path $root 'Inventory') } $false)
 [void](Add-ActionCard $toolsRow 'Dashboard files' { Open-Local $PSScriptRoot } $false)
@@ -846,7 +924,6 @@ function Start-CatalogScript([string]$id){
         Start-Task $s.Name ('& '+$runner+' -Id '+(Quote-PS $s.Id)) { param($folder) Update-ScriptTips } '' $false $true
     }
 }
-$script:scriptTip=New-Object Windows.Forms.ToolTip; $script:scriptTip.AutoPopDelay=20000; $script:scriptTip.InitialDelay=300
 $script:scriptItems=New-Object 'System.Collections.Generic.List[object]'
 function Update-ScriptTips {
     $last=Get-ScriptLastRuns
@@ -952,8 +1029,8 @@ $wifiRow2.Controls.Add((Text-Label 'Selected saved network' 10 $true))
 [void](Btn $wifiRow2 'Forget network...' { Remove-WifiProfile } $false)
 $wifiRow3=Panel-Flow; $wifiBar.Controls.Add($wifiRow3)
 $wifiRow3.Controls.Add((Text-Label 'Fixes' 10 $true))
-foreach($fid in @('flush-dns','renew-ip','restart-wifi','reset-netstack','wlan-report')){ $fs=Get-ScriptById $fid; $ft=New-ScriptTile $fs; $ft.Size=New-Object Drawing.Size(272,76); $wifiRow3.Controls.Add($ft) }
-[void](Btn $wifiRow3 'Signal history file' { $p=Get-WifiHistoryPath; if(Test-Path -LiteralPath $p){ Show-ResultViewer 'Wi-Fi signal history' (ConvertTo-ViewText (Get-Content -LiteralPath $p -Raw)) '' '' } else { Alert 'No history yet. Run Connection quality while connected to Wi-Fi; each test adds one line.' } } $false)
+foreach($fid in @('flush-dns','renew-ip','restart-wifi','reset-netstack','wlan-report')){ $fs=Get-ScriptById $fid; $ft=New-ScriptTile $fs; $ft.Size=New-Object Drawing.Size(200,54); $wifiRow3.Controls.Add($ft) }
+[void](Btn $wifiRow2 'Signal history file' { $p=Get-WifiHistoryPath; if(Test-Path -LiteralPath $p){ Show-ResultViewer 'Wi-Fi signal history' (ConvertTo-ViewText (Get-Content -LiteralPath $p -Raw)) '' '' } else { Alert 'No history yet. Run Connection quality while connected to Wi-Fi; each test adds one line.' } } $false)
 $wifiVerdict=Text-Label 'Click "Current connection" for a plain-language summary. Everything above the Fixes row only reads; fixes ask first.' 11 $true
 $wifiVerdict.MaximumSize=New-Object Drawing.Size(1000,0); $wifiBar.Controls.Add($wifiVerdict)
 $wifiGrid=Grid-New; Tab-Layout $wifiTab $wifiGrid $wifiBar
@@ -961,13 +1038,13 @@ $wifiGrid=Grid-New; Tab-Layout $wifiTab $wifiGrid $wifiBar
 $script:wifiSamples=New-Object 'System.Collections.Generic.List[object]'
 $script:wifiLive=$false; $script:wifiSampling=$false; $script:wifiLiveBtn=$null
 $wifiChart=New-Chart { param($g,$w,$h,$data) if($data){ Draw-LineChart $g $w $h $data } }
-$wifiChartCard=New-Card 'Live signal'; $wifiChartCard.Height=250
+$wifiChartCard=New-Card 'Live signal'; $wifiChartCard.Height=190
 $wifiChartCard.Tag.Body.Controls.Add($wifiChart); $script:wifiChartTitle=@($wifiChartCard.Controls | Where-Object { $_.Name -eq 'cardtitle' })[0]; $script:wifiChartTitle.AutoEllipsis=$true
 Set-ChartData $wifiChart @{Series=@();Unit='Signal %';MinY=0;MaxY=100;TimeFormat='HH:mm:ss';Empty='Click "Start live signal" to watch your signal strength change as you move around.'}
 Add-BelowToolbar $wifiTab $wifiChartCard
 function Set-WifiLive([bool]$on){
     $script:wifiLive=$on
-    if($script:wifiLiveBtn){ $script:wifiLiveBtn.Text=$(if($on){'Stop live signal'}else{'Start live signal'}) }
+    if($script:wifiLiveBtn){ $script:wifiLiveBtn.Tag.Script.Name=$(if($on){'Stop live signal'}else{'Start live signal'}); $script:wifiLiveBtn.Invalidate() }
     if($on){ $script:wifiTimer.Start(); Sample-WifiSignal } else { $script:wifiTimer.Stop() }
 }
 function Sample-WifiSignal {
@@ -994,17 +1071,17 @@ function Sample-WifiSignal {
 $script:wifiTimer=New-Object Windows.Forms.Timer; $script:wifiTimer.Interval=2000
 # Samples only while the Wi-Fi page is showing; switching away pauses (nothing runs in the background).
 $script:wifiTimer.Add_Tick({ try{ if($script:wifiLive -and $tabs.SelectedTab -eq $wifiTab){ Sample-WifiSignal } }catch{} })
-$script:wifiLiveBtn=Btn $wifiRow1 'Start live signal' { Set-WifiLive (-not $script:wifiLive) } $false
+$script:wifiLiveBtn=Add-ActionCard $wifiRow1 'Start live signal' { Set-WifiLive (-not $script:wifiLive) } $false
 # ---- Startup page: turn programs that start with Windows off or on (reversible, nothing deleted) ----
 . "$engine\StartupManager.ps1"
 $script:startupRows=@(); $script:startupDirty=$true
 $startupTab=Tab-New 'Startup' 'Startup programs' 'Choose which programs start with Windows. Turning one off is reversible; nothing is deleted.' 0xE7E8 'Startup'
 $startupBar=Panel-Flow 'TopDown'; $startupBar.WrapContents=$false
 $startupRow=Panel-Flow; $startupBar.Controls.Add($startupRow)
-[void](Primary (Btn $startupRow 'Refresh list' { Show-Startup } $false))
-[void](Btn $startupRow 'Turn off selected' { Set-SelectedStartup $false })
-[void](Btn $startupRow 'Turn on selected' { Set-SelectedStartup $true })
-[void](Btn $startupRow 'Windows startup settings' { Start-Process 'ms-settings:startupapps' } $false)
+[void](Primary (Add-ActionCard $startupRow 'Refresh list' { Show-Startup } $false))
+[void](Add-ActionCard $startupRow 'Turn off selected' { Set-SelectedStartup $false })
+[void](Add-ActionCard $startupRow 'Turn on selected' { Set-SelectedStartup $true })
+[void](Add-ActionCard $startupRow 'Windows startup settings' { Start-Process 'ms-settings:startupapps' } $false)
 $startupInfo=Text-Label 'Entries for all users need administrator rights to change (one Windows prompt). Turning an entry off only tells Windows to skip it at sign-in, exactly like Task Manager.' 9
 $startupBar.Controls.Add($startupInfo)
 $startupGrid=Grid-New; Tab-Layout $startupTab $startupGrid $startupBar
@@ -1066,11 +1143,11 @@ Tab-Layout $activityTab $activity $activityBar
 $settingsTab=Tab-New 'Settings' 'Settings' 'External drive, appearance and app maintenance' 0xE713 'Settings'
 $settingsFlow=New-Object Windows.Forms.FlowLayoutPanel; $settingsFlow.Dock='Fill'; $settingsFlow.FlowDirection='TopDown'; $settingsFlow.WrapContents=$false; $settingsFlow.AutoScroll=$true; $settingsFlow.Padding=New-Object Windows.Forms.Padding(0,4,0,0)
 function New-SettingsCard([string]$title,[string]$sub,[int]$height){ $c=New-Card $title $sub; $c.Dock='None'; $c.Size=New-Object Drawing.Size(820,$height); $c.Margin=New-Object Windows.Forms.Padding(0,0,0,14); $settingsFlow.Controls.Add($c); $c }
-$extCard=New-SettingsCard 'External drive' 'Only the registered drive is ever used for archives. Any other device on the same letter is treated as offline.' 170
+$extCard=New-SettingsCard 'External drive' 'Only the registered drive is ever used for archives. Any other device on the same letter is treated as offline.' 215
 $extInfo=New-Object Windows.Forms.Label; $extInfo.Dock='Top'; $extInfo.Height=48; $extInfo.Font=New-Object Drawing.Font('Segoe UI',10)
 $extButtons=Panel-Flow; $extButtons.Dock='Top'; $extButtons.Padding=New-Object Windows.Forms.Padding(0)
-[void](Primary (Btn $extButtons 'Register connected drive' { Register-ExternalDrive } $false))
-[void](Btn $extButtons 'Open archive folder' { Open-Local (Get-PccSettings).ArchiveRoot } $false)
+[void](Primary (Add-ActionCard $extButtons 'Register connected drive' { Register-ExternalDrive } $false))
+[void](Add-ActionCard $extButtons 'Open archive folder' { Open-Local (Get-PccSettings).ArchiveRoot } $false)
 $extCard.Tag.Body.Controls.Add($extButtons); $extCard.Tag.Body.Controls.Add($extInfo)
 $advCard=New-SettingsCard 'Advanced pages' 'History, Developer, Dev tools, System and Activity are for power users. They stay hidden until you switch them on.' 130
 $script:advCheck=New-Object Windows.Forms.CheckBox; $script:advCheck.Text='Show advanced pages in the sidebar'; $script:advCheck.AutoSize=$true; $script:advCheck.Dock='Top'; $script:advCheck.Padding=New-Object Windows.Forms.Padding(2,6,0,0)
@@ -1080,24 +1157,24 @@ $lookCard=New-SettingsCard 'Appearance' 'Choose a light or dark look. Saved for 
 $lookButtons=Panel-Flow; $lookButtons.Dock='Top'; $lookButtons.Padding=New-Object Windows.Forms.Padding(0)
 $lightBtn=Btn $lookButtons 'Light' { Switch-Theme 'Light' } $false; $darkBtn=Btn $lookButtons 'Dark' { Switch-Theme 'Dark' } $false
 $lookCard.Tag.Body.Controls.Add($lookButtons)
-$maintCard=New-SettingsCard 'Maintenance' 'Shortcuts, old storage checks, history import and a self-test of this application.' 190
+$maintCard=New-SettingsCard 'Maintenance' 'Shortcuts, old storage checks, history import and a self-test of this application.' 300
 $maintButtons=Panel-Flow; $maintButtons.Dock='Top'; $maintButtons.Padding=New-Object Windows.Forms.Padding(0)
-[void](Btn $maintButtons 'Create desktop shortcut' { New-Shortcut } $false)
-[void](Btn $maintButtons 'Import old D: history' { Start-Task 'Import previous history' ('& '+(Quote-PS (Join-Path $PSScriptRoot 'Import-History.ps1'))) $null '' $false $true })
-[void](Btn $maintButtons 'Run self-test' { Start-SelfTest })
-[void](Btn $maintButtons 'Open logs' { Open-Local (Join-Path $root 'Logs') } $false)
-[void](Btn $maintButtons 'Open configuration' { Open-Local (Join-Path $root 'Configuration') } $false)
-[void](Btn $maintButtons 'Tidy old storage checks' { Tidy-OldAudits })
-[void](Btn $maintButtons 'Run setup again' { Show-SetupWizard $false })
-[void](Btn $maintButtons 'Copy AI instructions' { Copy-AiInstructions })
-[void](Btn $maintButtons 'Copy environment brief for AI' { Copy-AiEnvironmentBrief } $false)
+[void](Add-ActionCard $maintButtons 'Create desktop shortcut' { New-Shortcut } $false)
+[void](Add-ActionCard $maintButtons 'Import old D: history' { Start-Task 'Import previous history' ('& '+(Quote-PS (Join-Path $PSScriptRoot 'Import-History.ps1'))) $null '' $false $true })
+[void](Add-ActionCard $maintButtons 'Run self-test' { Start-SelfTest })
+[void](Add-ActionCard $maintButtons 'Open logs' { Open-Local (Join-Path $root 'Logs') } $false)
+[void](Add-ActionCard $maintButtons 'Open configuration' { Open-Local (Join-Path $root 'Configuration') } $false)
+[void](Add-ActionCard $maintButtons 'Tidy old storage checks' { Tidy-OldAudits })
+[void](Add-ActionCard $maintButtons 'Run setup again' { Show-SetupWizard $false })
+[void](Add-ActionCard $maintButtons 'Copy AI instructions' { Copy-AiInstructions })
+[void](Add-ActionCard $maintButtons 'Copy environment brief for AI' { Copy-AiEnvironmentBrief } $false)
 $maintCard.Tag.Body.Controls.Add($maintButtons)
-$schedCard=New-SettingsCard 'Automatic storage check' 'A read-only storage check on a schedule (quick: C: only, or full: all connected drives), using Windows Task Scheduler. No background service.' 215
+$schedCard=New-SettingsCard 'Automatic storage check' 'A read-only storage check on a schedule (quick: C: only, or full: all connected drives), using Windows Task Scheduler. No background service.' 240
 $script:scheduleInfo=New-Object Windows.Forms.Label; $script:scheduleInfo.Dock='Top'; $script:scheduleInfo.Height=78; $script:scheduleInfo.Font=New-Object Drawing.Font('Segoe UI',10)
 $schedButtons=Panel-Flow; $schedButtons.Dock='Top'; $schedButtons.Padding=New-Object Windows.Forms.Padding(0)
-[void](Primary (Btn $schedButtons 'Set up...' { Enable-AutoCheck } $false))
-$script:scheduleOff=Btn $schedButtons 'Turn off' { Disable-AutoCheck } $false
-[void](Btn $schedButtons 'Run check now' { Start-AutoCheckNow })
+[void](Primary (Add-ActionCard $schedButtons 'Set up...' { Enable-AutoCheck } $false))
+$script:scheduleOff=Add-ActionCard $schedButtons 'Turn off' { Disable-AutoCheck } $false
+[void](Add-ActionCard $schedButtons 'Run check now' { Start-AutoCheckNow })
 $schedCard.Tag.Body.Controls.Add($schedButtons); $schedCard.Tag.Body.Controls.Add($script:scheduleInfo)
 $aboutCard=New-SettingsCard 'About' '' 150
 $aboutText=New-Object Windows.Forms.Label; $aboutText.Dock='Fill'; $aboutText.Name='muted'
