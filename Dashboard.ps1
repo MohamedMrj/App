@@ -62,7 +62,13 @@ $bg = $script:T.Bg
 $ink = $script:T.Ink
 $blue = $script:T.Accent
 $font = New-Object Drawing.Font('Segoe UI',10)
+# Own taskbar identity + icon, so the window is not shown with the generic PowerShell icon.
+try{
+    Add-Type -Namespace PCC -Name Shell -MemberDefinition '[System.Runtime.InteropServices.DllImport("shell32.dll")] public static extern int SetCurrentProcessExplicitAppUserModelID([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string id);' -ErrorAction Stop
+    [void][PCC.Shell]::SetCurrentProcessExplicitAppUserModelID('PCControlCenter.Dashboard')
+}catch{}
 $form = New-Object Windows.Forms.Form
+try{ $icoPath=Join-Path $PSScriptRoot 'Launcher\app.ico'; if(Test-Path -LiteralPath $icoPath){ $form.Icon=New-Object Drawing.Icon($icoPath) } }catch{}
 $form.Text = "PC Control Center $appVersion"
 $form.KeyPreview = $true
 $form.Size = New-Object Drawing.Size(1380,900)
@@ -88,19 +94,41 @@ function Text-Label([string]$text,[int]$size=10,[bool]$bold=$false) {
     if($size -le 9 -and -not $bold){ $l.Name='muted' }
     $l
 }
+# Every standard button gets an icon picked from its wording, so no page is a wall of text.
+$script:BtnIconRules=@(
+    @('current connection',0xE701),@('nearby',0xEC05),@('quality',0xE9D9),@('saved networks',0xE734),@('devices on',0xE7F4),@('location',0xE81D),@('flush dns',0xE72C),@('renew ip',0xE895),@('restart wi-fi',0xE7E8),@('reset network',0xE8EB),@('history report',0xE9F9),@('installed apps',0xE71D),@('windows update',0xE895),@('storage settings',0xEDA2),@('health check',0xE95E)
+    @('junk',0xEA99),@('wsl',0xE756),@('npm|uv |vs code',0xE943),
+    @('^light$',0xE706),@('^dark$',0xE708),@('register|drive',0xEDA2),@('open .*folder|folder',0xE8B7),@('delete|remove|forget|clear|uninstall|archive|tidy',0xE74D),@('password|key',0xE8D7),@('speed',0xEC4A),@('live signal|signal',0xE701),@('wi-?fi|network|devices|connection|quality',0xE774)
+    @('refresh|rescan|scan|reload|check now|run check|self-test|verify|check',0xE72C),@('search|find|leftover|duplicate',0xE721),@('compare|last two|first vs|history|log|all checks',0xE81C)
+    @('copy',0xE8C8),@('shortcut',0xE71B),@('import',0xE896),@('export|report|brief',0xE8A5),@('install|restore|update|download',0xE896),@('turn off|turn on|startup|power',0xE7E8)
+    @('settings|configuration|setup|set up|register|optimiz|dev caches|clean',0xE713),@('code',0xE943),@('folder|open|browse|files|inventory|apps folder',0xE8B7),@('details|status|environment|info|help|who uses|depend|what projects',0xE946)
+    @('preview',0xE7B3),@('apply|run|start|install|create|new|save',0xE768),@('up',0xE74A)
+)
+function Get-BtnGlyph([string]$text){
+    foreach($r in $script:BtnIconRules){ if($text -imatch $r[0]){ return [int]$r[1] } }
+    0xE9CE
+}
+$script:iconButtons=New-Object 'System.Collections.Generic.List[object]'
+function Set-BtnIcon($b){
+    $ic=$(switch($b.Name){ 'primary'{$script:T.AccentInk} 'danger'{(RGB 255 255 255)} default{$script:T.Accent} })
+    $old=$b.Image; $b.Image=New-GlyphBitmap ([int]$b.Tag.Glyph) $ic 18; if($old){$old.Dispose()}
+}
+function Update-BtnIcons { foreach($b in $script:iconButtons){ try{ Set-BtnIcon $b }catch{} } }
 function Btn($parent,[string]$text,[scriptblock]$action,[bool]$lock=$true) {
     $b=New-Object Windows.Forms.Button
     $b.Text=$text; $b.AutoSize=$true; $b.MinimumSize=New-Object Drawing.Size(110,36)
     Set-ButtonRole $b 'secondary'
     $b.Margin=New-Object Windows.Forms.Padding(4); $b.Padding=New-Object Windows.Forms.Padding(10,0,10,0)
-    $b.Tag=$action
-    $b.Add_Click({param($sender,$eventArgs) try { & $sender.Tag } catch { Alert $_.Exception.Message }})
+    $b.Tag=@{Action=$action;Glyph=(Get-BtnGlyph $text)}
+    $b.ImageAlign='MiddleLeft'; $b.TextImageRelation='ImageBeforeText'; $b.TextAlign='MiddleRight'; $b.Padding=New-Object Windows.Forms.Padding(8,0,12,0)
+    Set-BtnIcon $b; $script:iconButtons.Add($b)
+    $b.Add_Click({param($sender,$eventArgs) try { & $sender.Tag.Action } catch { Alert $_.Exception.Message }})
     $parent.Controls.Add($b)
     if($lock){$script:busyButtons.Add($b)}
     $b
 }
 # Main action of a toolbar: accent colour.
-function Primary($b){ Set-ButtonRole $b 'primary'; $b }
+function Primary($b){ Set-ButtonRole $b 'primary'; try{ Set-BtnIcon $b }catch{}; $b }
 function Box-Input($parent,[int]$width,[string]$text='') {
     $b=New-Object PCC.UiTextBox; $b.Width=$width; $b.Text=$text
     $b.Margin=New-Object Windows.Forms.Padding(5,9,5,4); $parent.Controls.Add($b); $b
@@ -572,7 +600,7 @@ $cleanRow=Panel-Flow; $cleanupBar.Controls.Add($cleanRow)
 $cleanRow.Controls.Add((Text-Label 'Project folders that can be rebuilt' 11 $true))
 [void](Btn $cleanRow 'Refresh list' { Refresh-Cleanup } $false)
 [void](Btn $cleanRow 'Preview selected' { Cleanup-Action $false })
-$cleanDelete=Btn $cleanRow 'Delete selected' { Cleanup-Action $true }; Set-ButtonRole $cleanDelete 'danger'
+$cleanDelete=Btn $cleanRow 'Delete selected' { Cleanup-Action $true }; Set-ButtonRole $cleanDelete 'danger'; Set-BtnIcon $cleanDelete
 [void](Btn $cleanRow 'Open selected folder' { Open-Local (Selected-Candidate) } $false)
 [void](Btn $cleanRow 'History' { Open-Local (Join-Path $root 'Logs\Cleanup') } $false)
 $cleanupBar.Controls.Add((Text-Label 'These are node_modules, .venv and Unity Library folders found by your latest storage check. Select one, click Preview, then Delete. Deleting is permanent: close the related programs first.' 9))
@@ -610,7 +638,7 @@ $projectRow.Controls.Add((Text-Label 'Selected project:' 10 $true))
 [void](Btn $projectRow 'Details' { Show-ProjectDetails } $false)
 [void](Btn $projectRow 'Restore dependencies' { Restore-ProjectDependencies })
 [void](Btn $projectRow 'What projects depend on' { $tabs.SelectedTab=$devToolsTab; Start-DependencyScan })
-$deleteProjectBtn=Btn $projectRow 'Delete project...' { Start-DeleteProject }; Set-ButtonRole $deleteProjectBtn 'danger'
+$deleteProjectBtn=Btn $projectRow 'Delete project...' { Start-DeleteProject }; Set-ButtonRole $deleteProjectBtn 'danger'; Set-BtnIcon $deleteProjectBtn
 $projectRow2=Panel-Flow; $projectsBar.Controls.Add($projectRow2)
 $projectRow2.Controls.Add((Text-Label 'External drive:' 10 $true))
 [void](Btn $projectRow2 'Archive to external drive...' { Start-ArchivePreflight })
@@ -711,21 +739,99 @@ $scriptsTab=Tab-New 'Scripts' 'Scripts' 'One-click tools: repair, everyday fixes
 $scriptsBar=Panel-Flow 'TopDown'; $scriptsBar.WrapContents=$false
 $scriptsFilterRow=Panel-Flow; $scriptsBar.Controls.Add($scriptsFilterRow)
 $scriptsFilterRow.Controls.Add((Text-Label 'Filter' 11 $true)); $scriptsFilter=Box-Input $scriptsFilterRow 280
-$scriptsBar.Controls.Add((Text-Label 'A = needs administrator rights (one Windows prompt).   ! = changes something, asks first.   No mark = only reads.   Hover a button for details and the exact command.' 9))
+$scriptsLegend=New-Object Windows.Forms.Panel; $scriptsLegend.Size=New-Object Drawing.Size(900,30); $scriptsLegend.Margin=New-Object Windows.Forms.Padding(8,4,8,2); Enable-DoubleBuffer $scriptsLegend
+$scriptsLegend.Add_Paint({ param($s,$e)
+    try{
+        $T=$script:T; $g=$e.Graphics; $g.SmoothingMode='AntiAlias'; $g.TextRenderingHint='ClearTypeGridFit'; $x=2
+        foreach($c in @(@('Safe',$T.Good,'only reads information'),@('Changes',$T.Warn,'changes something, asks you first'),@('Admin',$T.Accent,'Windows asks for permission once'))){
+            $x+=(Draw-Chip $g $c[0] $x 5 $c[1])+6
+            $f=New-Object Drawing.Font('Segoe UI',9); $b=New-Object Drawing.SolidBrush $T.Muted; $g.DrawString($c[2],$f,$b,$x,6); $x+=[int]$g.MeasureString($c[2],$f).Width+22; $f.Dispose(); $b.Dispose()
+        }
+    }catch{}
+})
+$scriptsBar.Controls.Add($scriptsLegend)
+$scriptsBar.Controls.Add((Text-Label 'New here? Try "Optimization advisor", "Disk health and wear" or "Errors from the last 7 days". They only read information and tell you what is worth doing.' 10))
 $scriptsBody=Panel-Flow 'TopDown'; $scriptsBody.AutoSize=$false; $scriptsBody.WrapContents=$false; $scriptsBody.AutoScroll=$true
 $script:scriptGroups=New-Object 'System.Collections.Generic.List[object]'
+# ---- Tool cards: icon, plain name, one-line explanation and risk chips ----
+function Draw-Chip($g,[string]$text,[float]$x,[float]$y,[Drawing.Color]$color){
+    $f=New-Object Drawing.Font('Segoe UI Semibold',8)
+    $w=[float]($g.MeasureString($text,$f).Width+4)+10
+    $p=New-RoundedPath (New-Object Drawing.RectangleF($x,$y,$w,19)) 9.5
+    $tb=New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(46,$color)); $g.FillPath($tb,$p); $tb.Dispose(); $p.Dispose()
+    $b=New-Object Drawing.SolidBrush $color; $g.DrawString($text,$f,$b,($x+7),($y+2)); $b.Dispose(); $f.Dispose()
+    [int]$w
+}
+$script:scriptGlyph=@{
+    'sfc'=0xE90F;'dism-scan'=0xE721;'dism-restore'=0xE72C;'chkdsk-scan'=0xEDA2;'dism-analyze'=0xE9F9;'dism-cleanup'=0xE74D;'restore-point'=0xE81C
+    'flush-dns'=0xE774;'restart-explorer'=0xE8EB;'icon-cache'=0xE91E;'store-reset'=0xEBD3;'defender-scan'=0xE83D
+    'optimize-advice'=0xEE92;'power-balanced'=0xE9E9;'power-high'=0xEC4A;'volume-analyze'=0xEDA2;'retrim-ssd'=0xF0B2;'delivery-cache'=0xEBD3;'crash-dumps'=0xE74D;'memory-status'=0xE7F1
+    'disk-smart'=0xE95E;'battery-report'=0xE7F8;'energy-report'=0xE7E8;'crash-history'=0xE7BA;'recent-errors'=0xEBE8;'license'=0xE8D7
+    'sysinfo'=0xE946;'top-processes'=0xE9D9;'startup-items'=0xE7E8;'scheduled-tasks'=0xE916;'services-stopped'=0xE713;'drivers'=0xEA86;'open-ports'=0xEC05;'hosts-proxy'=0xE72E;'winget-upgrades'=0xE896;'apps-export'=0xE8A7
+    'renew-ip'=0xE72C;'restart-wifi'=0xE701;'reset-netstack'=0xE8EB;'wlan-report'=0xE7C3
+}
+$script:scriptGroupInfo=@{
+    'Repair'=@{Title='Repair Windows';Icon=0xE90F;Sub='Fix Windows when it crashes, shows errors or acts strangely. Scan first; repair only if the scan finds a problem. These ask for administrator permission.'}
+    'Everyday fixes'=@{Title='Everyday fixes';Icon=0xE73E;Sub='Quick fixes for common annoyances: a site that will not load, blank icons, a stuck taskbar, Store problems.'}
+    'Optimize'=@{Title='Make it faster and tidier';Icon=0xEC4A;Sub='Start with the advisor: it checks your PC and tells you which of these are worth doing.'}
+    'Health reports'=@{Title='Health reports';Icon=0xE95E;Sub='Find out what is wrong or wearing out: disk, battery, crashes and errors. Reports open right here.'}
+    'Inventory'=@{Title='What is on this PC';Icon=0xE8FD;Sub='See what is installed and running: programs, drivers, startup items, open ports. Information only.'}
+    'Network'=@{Title='Internet and network fixes';Icon=0xE774;Sub='Fix connection problems. More Wi-Fi tools are on the Wi-Fi page.'}
+}
+$script:TilePaint={ param($s,$e)
+    try{
+        $T=$script:T; $tag=$s.Tag; $sc=$tag.Script; $g=$e.Graphics; $g.SmoothingMode='AntiAlias'; $g.TextRenderingHint='ClearTypeGridFit'
+        $w=$s.Width; $h=$s.Height; $on=$s.Enabled
+        $path=New-RoundedPath (New-Object Drawing.RectangleF(0.5,0.5,($w-1.5),($h-1.5))) 10
+        $fill=$(if(-not $on){$T.Bg}elseif($tag.Hover){$T.AccentSoft}else{$T.Surface})
+        $b=New-Object Drawing.SolidBrush $fill; $g.FillPath($b,$path); $b.Dispose()
+        $pen=New-Object Drawing.Pen $(if($tag.Hover -and $on){$T.Accent}else{$T.Border}); $g.DrawPath($pen,$path); $pen.Dispose(); $path.Dispose()
+        $col=$(if($sc.Risk -eq 'Changes'){$T.Warn}else{$T.Accent})
+        if(-not $tag.Badge -or $tag.BadgeTheme -ne $script:ThemeName){ if($tag.Badge){ $tag.Badge.Dispose() }; $tag.Badge=New-BadgeBitmap $tag.Glyph $col 46; $tag.BadgeTheme=$script:ThemeName }
+        $g.DrawImage($tag.Badge,14,14)
+        $ink=$(if($on){$T.Ink}else{$T.Muted})
+        $sf=New-Object Drawing.StringFormat; $sf.Trimming='EllipsisWord'
+        $tf=New-Object Drawing.Font('Segoe UI Semibold',10.5); $tb=New-Object Drawing.SolidBrush $ink
+        $g.DrawString($sc.Name,$tf,$tb,(New-Object Drawing.RectangleF(70,11,($w-82),36)),$sf); $tf.Dispose(); $tb.Dispose()
+        $df=New-Object Drawing.Font('Segoe UI',8.5); $db=New-Object Drawing.SolidBrush $T.Muted
+        $g.DrawString($tag.Short,$df,$db,(New-Object Drawing.RectangleF(70,46,($w-82),32)),$sf); $df.Dispose(); $db.Dispose(); $sf.Dispose()
+        $x=14
+        if($sc.Risk -eq 'Changes'){ $x+=(Draw-Chip $g 'Changes' $x ($h-29) $T.Warn)+6 } else { $x+=(Draw-Chip $g 'Safe' $x ($h-29) $T.Good)+6 }
+        if($sc.Admin){ [void](Draw-Chip $g 'Admin' $x ($h-29) $T.Accent) }
+        if($tag.Hover -and $on){ $rf=New-Object Drawing.Font('Segoe UI Semibold',9); $rb=New-Object Drawing.SolidBrush $T.Accent; $sfr=New-Object Drawing.StringFormat; $sfr.Alignment='Far'; $g.DrawString('Run  >',$rf,$rb,(New-Object Drawing.RectangleF(($w-90),($h-29),78,20)),$sfr); $rf.Dispose(); $rb.Dispose() }
+    }catch{}
+}
+function New-ScriptTile($s){
+    $p=New-Object Windows.Forms.Panel; $p.Size=New-Object Drawing.Size(340,118); $p.Margin=New-Object Windows.Forms.Padding(6); $p.Cursor=[Windows.Forms.Cursors]::Hand; $p.TabStop=$true; $p.Name='scripttile'
+    Enable-DoubleBuffer $p
+    $short=($s.Description -split '(?<=\.)\s',2)[0]
+    $p.Tag=@{Script=$s;Glyph=[int]$script:scriptGlyph[$s.Id];Short=$short;Hover=$false;Badge=$null;BadgeTheme=''}
+    $p.Add_Paint($script:TilePaint)
+    $p.Add_MouseEnter({ param($c,$e) $c.Tag.Hover=$true; $c.Invalidate() })
+    $p.Add_MouseLeave({ param($c,$e) $c.Tag.Hover=$false; $c.Invalidate() })
+    $p.Add_GotFocus({ param($c,$e) $c.Tag.Hover=$true; $c.Invalidate() })
+    $p.Add_LostFocus({ param($c,$e) $c.Tag.Hover=$false; $c.Invalidate() })
+    $p.Add_EnabledChanged({ param($c,$e) $c.Invalidate() })
+    $p.Add_Click({ param($c,$e) try{ if($c.Enabled){ Start-CatalogScript $c.Tag.Script.Id } }catch{ Alert $_.Exception.Message } })
+    $p.Add_KeyDown({ param($c,$e) if($e.KeyCode -in 'Return','Space'){ $e.Handled=$true; try{ if($c.Enabled){ Start-CatalogScript $c.Tag.Script.Id } }catch{ Alert $_.Exception.Message } } })
+    $script:busyButtons.Add($p)
+    $p
+}
 foreach($g in @('Repair','Everyday fixes','Optimize','Health reports','Inventory','Network')){
     $items=@(Get-ScriptCatalog | Where-Object { $_.Group -eq $g })
     if(-not $items.Count){ continue }
-    $title=switch($g){'Repair'{'Repair Windows'}'Inventory'{'Inventory and analysis'}'Network'{'Network fixes (also on the Wi-Fi page)'}default{$g}}
-    $head=Text-Label $title 15 $true; $scriptsBody.Controls.Add($head)
+    $info=$script:scriptGroupInfo[$g]
+    $head=Panel-Flow; $head.Margin=New-Object Windows.Forms.Padding(0,10,0,0); $head.WrapContents=$false
+    $pic=New-Object Windows.Forms.PictureBox; $pic.Size=New-Object Drawing.Size(34,34); $pic.SizeMode='CenterImage'; $pic.Margin=New-Object Windows.Forms.Padding(4,2,2,0); $pic.Image=New-BadgeBitmap $info.Icon $script:T.Accent 32
+    $ttl=Text-Label $info.Title 15 $true; $ttl.Margin=New-Object Windows.Forms.Padding(4,4,8,0)
+    $head.Controls.Add($pic); $head.Controls.Add($ttl)
+    $sub=Text-Label $info.Sub 9; $sub.Margin=New-Object Windows.Forms.Padding(10,0,8,0)
+    $scriptsBody.Controls.Add($head); $scriptsBody.Controls.Add($sub)
     $row=Panel-Flow; $scriptsBody.Controls.Add($row)
-    $entry=@{Head=$head;Row=$row;Items=@()}
+    $entry=@{Head=$head;Sub=$sub;Row=$row;Items=@()}
     foreach($s in $items){
-        $mark=$(if($s.Admin){'A'}else{''})+$(if($s.Risk -eq 'Changes'){'!'}else{''})
-        $b=Btn $row ($s.Name+$(if($mark){"  [$mark]"}else{''})) ([scriptblock]::Create("Start-CatalogScript '$($s.Id)'"))
-        $b.MinimumSize=New-Object Drawing.Size(150,36)
-        $rec=@{Button=$b;Script=$s}; $script:scriptItems.Add($rec); $entry.Items+=,$rec
+        $tile=New-ScriptTile $s; $row.Controls.Add($tile)
+        $rec=@{Button=$tile;Script=$s}; $script:scriptItems.Add($rec); $entry.Items+=,$rec
     }
     $script:scriptGroups.Add($entry)
 }
@@ -735,7 +841,7 @@ $scriptsFilter.Add_TextChanged({
     foreach($g in $script:scriptGroups){
         $any=$false
         foreach($i in $g.Items){ $hit=(-not $q) -or ($i.Script.Name.IndexOf($q,[StringComparison]::OrdinalIgnoreCase) -ge 0) -or ($i.Script.Description.IndexOf($q,[StringComparison]::OrdinalIgnoreCase) -ge 0); $i.Button.Visible=$hit; if($hit){$any=$true} }
-        $g.Head.Visible=$any; $g.Row.Visible=$any
+        $g.Head.Visible=$any; $g.Sub.Visible=$any; $g.Row.Visible=$any
     }
 })
 Tab-Layout $scriptsTab $scriptsBody $scriptsBar
@@ -1083,6 +1189,7 @@ function Apply-AppTheme {
     $form.SuspendLayout()
     try {
         Apply-Theme $form
+        try{ foreach($i in $script:scriptItems){ $i.Button.Invalidate() } }catch{}
         Set-TitleBarTheme $form
         foreach($b in $actionTiles.Controls){ $ic=if($b.Name -eq 'primary'){$script:T.AccentInk}else{$script:T.Accent}; $old=$b.Image; $b.Image=New-GlyphBitmap ([int]$b.Tag.Icon) $ic 22; if($old){$old.Dispose()} }
         $old=$brandIcon.Image; $brandIcon.Image=New-GlyphBitmap 0xE7F4 $script:T.SidebarAccent 28; if($old){$old.Dispose()}
@@ -1092,6 +1199,7 @@ function Apply-AppTheme {
         Set-ButtonRole $lightBtn $(if($script:ThemeName -eq 'Light'){'primary'}else{'secondary'}); Set-ButtonRole $darkBtn $(if($script:ThemeName -eq 'Dark'){'primary'}else{'secondary'})
         $pageHeader.BackColor=$script:T.Bg; $bottomBar.BackColor=$script:T.Surface
         Update-Nav
+        Update-BtnIcons
         Invalidate-Charts
     } finally { $form.ResumeLayout() }
 }

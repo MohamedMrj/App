@@ -200,13 +200,13 @@ A *Cache* entry is a downloaded copy kept by a package manager. It is not necess
 
 ### Scripts
 
-(Sidebar: **Tools, Scripts**.) Ready-made tools as buttons, in groups. Every button runs one fixed command from a built-in list; the app never builds a command from text you type. Hover a button to see what it does, the exact command and when it last ran. **Filter** hides buttons that do not match.
+(Sidebar: **Tools, Scripts**.) Ready-made tools as buttons, in groups. Every card runs one fixed command from a built-in list; the app never builds a command from text you type. Hover a card to see what it does, the exact command and when it last ran. **Filter** hides cards that do not match. Click a card to run it (a confirmation appears first for anything marked Changes or Admin).
 
-| Mark on the button | Meaning |
+| Chip on the card | Meaning |
 |---|---|
-| none | Only reads information. It may save a report in `Logs\Scripts` |
-| `!` | Changes something on your PC. A confirmation shows the description and the exact command first |
-| `A` | Needs administrator rights. After you confirm, Windows asks for permission (one UAC prompt) and the script runs hidden. Its output streams into **Activity** and the finished result opens in a results window; nothing appears in a terminal |
+| **Safe** (green) | Only reads information. Reports open in the results window |
+| **Changes** (amber) | Changes something on your PC. A confirmation shows the description and the exact command first |
+| **Admin** (blue) | Needs administrator rights. After you confirm, Windows asks for permission (one UAC prompt) and the script runs hidden. Its output streams into **Activity** and the finished result opens in a results window; nothing appears in a terminal |
 
 Every script runs in the background like any other task: the output appears in Activity while it runs, and **when it finishes a results window shows the full output** (with **Copy text**). Scripts that make an HTML report (battery, energy, Wi-Fi history) show the report itself inside that window; **Show text output** switches to the text. The status bar shows the result. The groups:
 

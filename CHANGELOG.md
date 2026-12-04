@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.10.0 - 4 December 2026 (icons on every page)
+
+- **Every button in the app now has an icon.** All standard buttons (Wi-Fi, Startup, Storage, Software, Packages, Cleanup, Projects, Dev tools, System, Settings and more) get a symbol chosen from what they do: refresh, search, folder, trash, password, speed, Wi-Fi and so on. Main actions keep the accent color, delete buttons are red, and the icons follow the light and dark themes. Together with the Scripts cards and the Home tiles, a first-time user can recognise what a button does before reading it.
+- **Taskbar icon fixed.** The running window now has the app's own icon (and its own taskbar identity) instead of the generic PowerShell icon.
+- Small fixes found along the way: the Light/Dark buttons, *Register connected drive* and *Open archive folder* got fitting icons instead of generic ones.
+
+## 1.9.1 - 4 December 2026 (friendlier Scripts page)
+
+- **Scripts page redesigned as cards.** Each tool is now a card with an icon, its plain name, a one-line explanation and colored chips: **Safe** (only reads), **Changes** (asks first) and **Admin** (Windows asks for permission once). Groups have an icon, a heading and a sentence saying when to use them (for example: scan first, repair only if the scan finds a problem). A legend and a *New here?* tip point beginners to the three read-only starting tools. Cards highlight on hover and show **Run >**, work with the keyboard (Tab, Enter or Space), grey out while something else runs, follow the light and dark themes, and the filter hides cards and their group headings. The cryptic [A!] codes are gone.
+
 ## 1.9.0 - 4 December 2026 (Startup manager, speed test, live signal fix)
 
 - **Live signal fixed.** Clicking **Start live signal** appeared to do nothing when Windows hid Wi-Fi details: the graph stopped silently and only the status bar changed. Windows hides the network name, BSSID and security from `netsh` while Location is off for desktop apps, but still gives the link state, channel and signal strength (RSSI) through the Wi-Fi API. The graph and **Current connection** now read those directly (`Get-WifiBasicInfo`), so they work with Location on or off; the live title shows the signal in dBm. If something does fail, a message window says what. On this PC the machine-level Location switch was on but the per-user "Let apps access your location" value was Deny; it was set to Allow at your request. `netsh wlan` still answered "location permission" afterwards, which is why the direct API is used.
