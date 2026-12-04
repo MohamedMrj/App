@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.1 - 4 December 2026 (environment check, fixes)
+
+- **Check environment** (Dev tools, read-only): finds tools that are installed but invisible, second copies and drift. Python installed by uv but not on PATH (the cause of an AI assistant saying Python was missing, and a second global Python being installed), a global Python next to the uv one, the Windows Store python shortcut, duplicate and missing user PATH entries, node/git/uv found in several places, and the folder variables (UV_CACHE_DIR and others) differing from the plan. Each finding says what to do. It installs and changes nothing. New Engine\EnvCheck.ps1 and Engine\Check-Environment.ps1; 9 new tests.
+- **Dev tools list** now says python.exe is installed by uv (not on PATH on purpose) instead of Not found.
+- **AI instructions** (Handbook section 12, Docs\AI-Instructions.md): Python is managed by uv and is not on PATH; use uv run or uv python find, never install it.
+- **Fixed:** Install and Uninstall on the Apps page failed with The variable id? cannot be retrieved (a ? right after a variable name in the confirmation text). A test now blocks this pattern.
+
 ## 1.6.0 - 3 December 2026 (portable, dev caches, duplicates, health check)
 
 - **Measure dev storage** (Dev tools): read-only sizes of all development caches, SDKs, environments, VS Code extensions and model folders, including default locations outside C:Development. Links are not followed, missing folders are reported as not present, very large or unreadable folders are marked partial. New `EngineDevStorage.ps1`, `EngineDev-Storage.ps1`; 5 new tests (100 total).

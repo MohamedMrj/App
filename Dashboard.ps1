@@ -619,6 +619,7 @@ $devToolsRow=Panel-Flow; $devToolsBar.Controls.Add($devToolsRow)
 [void](Primary (Btn $devToolsRow 'Refresh tools' { Refresh-DevTools } $false))
 [void](Btn $devToolsRow 'Clean dev caches' { Start-DevCachePreview })
 [void](Btn $devToolsRow 'Measure dev storage' { Start-DevStorageReport })
+[void](Btn $devToolsRow 'Check environment' { Start-EnvCheck })
 [void](Btn $devToolsRow 'uv Python versions' { Start-Task 'uv Python versions' '& uv python list --only-installed; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' })
 [void](Btn $devToolsRow 'uv tools' { Start-Task 'uv tools' '& uv tool list; if($LASTEXITCODE -ne 0){throw "uv failed: $LASTEXITCODE"}' })
 [void](Btn $devToolsRow 'npm global packages' { Start-Task 'npm global packages' '& npm.cmd list -g --depth=0; if($LASTEXITCODE -ne 0){throw "npm failed: $LASTEXITCODE"}' })
@@ -1532,7 +1533,14 @@ function Restore-ProjectDependencies {
 function Refresh-DevTools {
     $rows=@(foreach($n in @('git.exe','code.cmd','uv.exe','python.exe','node.exe','npm.cmd','pnpm.cmd','gh.exe','pwsh.exe','wsl.exe','docker.exe')){
         $c=Get-Command $n -ErrorAction SilentlyContinue | Select-Object -First 1
-        [pscustomobject]@{Tool=$n;Status=$(if($c){'Found on PATH'}else{'Not found on PATH'});Path=$(if($c){$c.Source}else{''})}
+        $status=if($c){'Found on PATH'}else{'Not found on PATH'}; $path=if($c){$c.Source}else{''}
+        if(-not $c -and $n -eq 'python.exe'){
+            # uv keeps Python outside PATH on purpose; say so instead of implying it is missing.
+            $sdk=Join-Path (Get-PccSettings).DevRoot 'SDKs\Python'
+            $found=@(Get-ChildItem -LiteralPath $sdk -Filter python.exe -Recurse -Depth 2 -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+            if($found.Count){ $status='Installed by uv (not on PATH on purpose: use uv run / uv python find)'; $path=$found[0].FullName }
+        }
+        [pscustomobject]@{Tool=$n;Status=$status;Path=$path}
     })
     Fill-Grid $devToolsGrid $rows @('Tool','Status','Path')
 }
@@ -1565,7 +1573,7 @@ function Package-Action([string]$action) {
     if($action -eq 'uninstall' -and $loc){throw 'Clear the optional installation folder before uninstalling.'}
     if($loc){Assert-ExternalPath $loc}
     if($loc -and ($loc -notmatch '^[A-Za-z]:\\' -or -not (Test-Path -LiteralPath $loc -PathType Container))){throw 'Choose an existing folder on a local drive.'}
-    if(-not (Ask "$action package $id?`r`n`r`nThe operation will be tracked. Installer agreements and UAC prompts may require your attention. Uninstalling may leave user data behind.")){return}
+    if(-not (Ask "${action} package ${id}?`r`n`r`nThe operation will be tracked. Installer agreements and UAC prompts may require your attention. Uninstalling may leave user data behind.")){return}
     $cmd='& '+(Quote-PS (Join-Path $engine 'Install-Tracked.ps1'))+' -Id '+(Quote-PS $id)+' -Action '+(Quote-PS $action)+' -Apply -DashboardConfirmed'
     if($loc){$cmd+=' -Location '+(Quote-PS $loc)}
     Start-Task "$action $id" $cmd
@@ -1746,6 +1754,20 @@ function Start-DevStorageReport {
         param($folder)
         Set-DevStorageGrid (ConvertFrom-JsonArray (Get-Content -LiteralPath (Join-Path $folder 'DevStorage.json') -Raw))
     } '' $true
+}
+# ---- Environment check: tool installed but not visible, second copies, PATH and variable drift (read-only) ----
+function Start-EnvCheck {
+    Start-Task 'Checking development environment (read-only)' ('& '+(Quote-PS (Join-Path $engine 'Check-Environment.ps1'))+' -ResultFolder __TASK_FOLDER__') {
+        param($folder)
+        $rows=@(ConvertFrom-JsonArray (Get-Content -LiteralPath (Join-Path $folder 'EnvCheck.json') -Raw))
+        Set-EnvCheckGrid $rows
+    } '' $true
+}
+function Set-EnvCheckGrid($rows) {
+    $rows=@($rows)
+    Fill-Grid $devToolsGrid @($rows | ForEach-Object { [pscustomobject]@{Status=$_.Status;Item=$_.Item;Detail=$_.Detail;'What to do'=$_.Fix} }) @('Status','Item','Detail','What to do')
+    $w=@($rows | Where-Object { $_.Status -eq 'Warning' }).Count
+    Set-Status $(if($w){"Environment check: $w thing(s) worth a look. Click Refresh tools to see installed tools again."}else{'Environment check: nothing wrong found.'})
 }
 # Standing instructions for AI coding agents, with this PC's development folder filled in.
 function Copy-AiInstructions {
@@ -2102,6 +2124,7 @@ if($env:PCC_SMOKE_RESULT){
             try{ Switch-Theme $script:startTheme }catch{}
         }
         try{ $tabs.SelectedTab=$helpTab; Show-Help 'Projects'; $lines.Add("HELPTEXT $($script:helpCurrent.Title) chars=$($helpView.TextLength) commands=$($helpCmds.Items.Count)") }catch{ $lines.Add("HELPTEXT FAIL $($_.Exception.Message)") }
+        try{ Set-EnvCheckGrid @([pscustomobject]@{Status='Warning';Item='x';Detail='y';Fix='z'}); $lines.Add("ENVCHECK OK rows=$($devToolsGrid.Rows.Count) cols=$($devToolsGrid.Columns.Count)") }catch{ $lines.Add("ENVCHECK FAIL $($_.Exception.Message)") }
         try{ Set-DevStorageGrid @([pscustomobject]@{Name='A'; Kind='Cache'; Bytes=5GB; Files=3; Exists=$true; Status='Measured'; Path='C:\x'},[pscustomobject]@{Name='B'; Kind='WSL'; Bytes=0; Files=0; Exists=$false; Status='Not present'; Path='C:\y'}); $lines.Add("DEVSTORAGE OK rows=$($devToolsGrid.Rows.Count) first=$($devToolsGrid.Rows[0].Cells['Name'].Value) size=$($devToolsGrid.Rows[0].Cells['Size'].Value)"); Refresh-DevTools }catch{ $lines.Add("DEVSTORAGE FAIL $($_.Exception.Message)") }
         try{ $script:pkgCache=@([pscustomobject]@{Ecosystem='Python';Name='requests';Version='2.32.0';Scope='Project';Owner='demo';Location='C:\x'},[pscustomobject]@{Ecosystem='Node';Name='@types/node';Version='20.1.0';Scope='Global';Owner='npm global';Location='C:\y'}); $tabs.SelectedTab=$packagesTab; [Windows.Forms.Application]::DoEvents(); Show-Packages; $pkgFilter.Text='req'; $lines.Add("PACKAGES OK rows=$($pkgGrid.Rows.Count) info=$($pkgInfo.Text)"); $pkgFilter.Text=''; $pkgEco.SelectedItem='Node'; $lines.Add("PACKAGES FILTER rows=$($pkgGrid.Rows.Count)"); $pkgEco.SelectedIndex=0; $script:pkgCache=$null }catch{ $lines.Add("PACKAGES FAIL $($_.Exception.Message)") }
         if($env:PCC_SMOKE_DIALOG_DIR){

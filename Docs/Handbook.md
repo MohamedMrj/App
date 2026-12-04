@@ -1,4 +1,4 @@
-# PC management handbook
+﻿# PC management handbook
 
 Personal reference • Windows 11 • PC Control Center 1.4.1 • 2 December 2026
 
@@ -198,6 +198,8 @@ Not offered: VS Code extensions (use VS Code), caches (use Clean dev caches), Py
 
 A *Cache* entry is a downloaded copy kept by a package manager. It is not necessarily used by any project. To free that space use **Dev tools, Clean dev caches**. To remove a project's packages, use **Clean up** (rebuildable folders) or delete the project's `.venv` or `node_modules` yourself: the lockfile rebuilds them.
 ### Development
+
+**Dev tools, Check environment** (read-only) looks for tools that are installed but cannot be found (for example Python installed by uv, which is deliberately not on PATH), second copies of Python, the Windows Store python shortcut, duplicate or dead PATH entries and folder variables that no longer match the plan. Each row says what to do. It never changes anything.
 
 **Dev tools → Measure dev storage** (read-only) measures the size of every known development location: active projects, uv/pip/npm/pnpm/NuGet/Gradle caches, uv Python versions, uv tools, global npm packages, VS Code extensions and Hugging Face models, plus the default Windows locations those tools use when not redirected. It also includes WSL distributions, Docker Desktop data and Unity editors when they exist. The result appears as a table, largest first (Refresh tools brings back the tool list). Links are never followed. Missing folders say *Not present* (not zero). Use it to spot data that ended up outside C:Development. It never deletes anything.
 **Dev tools, Clean dev caches** previews, then cleans, the package caches of uv, npm, pnpm, pip and NuGet using each tool's own official command (`uv cache clean`, `npm cache clean --force`, `pnpm store prune`, `pip cache purge`, `dotnet nuget locals all --clear`). Only tools that are installed and caches of at least 1 MB are offered. The preview shows each cache, its size and the exact command. After you confirm, the tool does the work; the app never deletes cache files itself and never touches projects. Caches are rebuilt on demand, at the cost of a re-download.
@@ -696,6 +698,10 @@ PLACES
 
 TOOLS
 - Python: use uv, with a project-local .venv and a committed uv.lock.
+- Python is managed by uv and is deliberately NOT on PATH, so bare python, python3 or py will fail.
+  Never conclude Python is missing and never install it. Run uv run <cmd>, uv sync, or find it with
+  uv python find. Check uv python list --only-installed (installs live in <DevRoot>\SDKs\Python).
+  Only if that list is empty, stop and ask me before running uv python install.
 - JavaScript/TypeScript: use pnpm for new projects. Existing repos keep their own package manager.
 - Use my existing caches (<DevRoot>\Caches\...). Do not create new cache folders.
 - Do NOT install anything globally. No global pip/npm packages, no new SDKs, runtimes,

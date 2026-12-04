@@ -698,3 +698,71 @@ Describe 'Package inventory extras (versions, users, places, sizes)' {
         Get-LatestPackageVersion 'Node' 'left-pad' { param($u) [pscustomobject]@{ version = '1.3.0' } } | Should Be '1.3.0'
     }
 }
+
+Describe 'Dashboard string interpolation' {
+    It 'never puts ? or : right after a bare $variable inside a double-quoted string' {
+        # "$id?" reads the variable named "id?" and throws under StrictMode. Use "${id}?".
+        $dash = Join-Path (Split-Path -Parent $PSScriptRoot) 'Dashboard.ps1'
+        $bad = @(Select-String -LiteralPath $dash -Pattern '"[^"]*\$[A-Za-z_]\w*\?[^"]*"' | Where-Object { $_.Line -notmatch '\$\(' })
+        $bad.Count | Should Be 0
+    }
+}
+
+Describe 'Environment check' {
+    $realLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $TestDrive 'Local'
+    . "$engine\Common.ps1"
+    . "$engine\EnvCheck.ps1"
+    $dev = Join-Path $TestDrive 'Dev'
+    $uvPy = "$dev\SDKs\Python\cpython-3.12\python.exe"
+    $globalPy = "$TestDrive\Programs\Python312\python.exe"
+    $vars = @{ UV_CACHE_DIR = "$dev\Caches\uv" }
+    $none = { param($n) @() }
+    function Run-Check($py, $user, $resolve, $actual) {
+        if ($null -eq $resolve) { $resolve = $none }
+        if ($null -eq $actual) { $actual = $vars }
+        @(Get-EnvCheck -DevRoot $dev -ProcessPath '' -UserPath $user -ExpectedVars $vars -ActualVars $actual -PythonInstalls $py -ResolveCommand $resolve)
+    }
+    $okPath = [string]$TestDrive
+    It 'says Python is uv-managed but not on PATH (the "assistant could not find Python" case)' {
+        $r = Run-Check @($uvPy) $okPath
+        @($r | Where-Object { $_.Item -like 'Python is installed by uv*' }).Count | Should Be 1
+        @($r | Where-Object { $_.Status -eq 'Warning' }).Count | Should Be 0
+    }
+    It 'warns about a global Python next to the uv one' {
+        $r = Run-Check @($uvPy, $globalPy) $okPath
+        @($r | Where-Object { $_.Item -eq 'Two separate Pythons' }).Count | Should Be 1
+    }
+    It 'warns about a global Python alone' {
+        @(Run-Check @($globalPy) $okPath | Where-Object { $_.Item -like 'Global Python*' }).Count | Should Be 1
+    }
+    It 'flags the Windows Store python shortcut' {
+        $store = { param($n) if ($n -eq 'python.exe') { @('C:\Users\x\AppData\Local\Microsoft\WindowsApps\python.exe') } else { @() } }
+        @(Run-Check @() $okPath $store | Where-Object { $_.Item -like 'Windows Store*' }).Count | Should Be 1
+    }
+    It 'flags duplicate and missing PATH entries' {
+        $r = Run-Check @($uvPy) "$okPath;$($okPath.ToUpper());$TestDrive\gone"
+        @($r | Where-Object { $_.Item -like 'Duplicate*' }).Count | Should Be 1
+        @($r | Where-Object { $_.Item -like '*do not exist*' }).Count | Should Be 1
+    }
+    It 'flags several copies of a tool' {
+        $two = { param($n) if ($n -eq 'node.exe') { @('C:\a\node.exe', 'C:\b\node.exe') } else { @() } }
+        @(Run-Check @($uvPy) $okPath $two | Where-Object { $_.Item -like 'node.exe*' }).Count | Should Be 1
+    }
+    It 'flags folder variables that are unset or different' {
+        @(Run-Check @($uvPy) $okPath $none @{ UV_CACHE_DIR = '' } | Where-Object { $_.Item -like 'Folder variables*' }).Count | Should Be 1
+        @(Run-Check @($uvPy) $okPath $none @{ UV_CACHE_DIR = 'C:\Other' } | Where-Object { $_.Item -like 'Folder variables*' }).Count | Should Be 1
+        @(Run-Check @($uvPy) $okPath $none @{ UV_CACHE_DIR = "$dev\Caches\uv\" } | Where-Object { $_.Item -like 'Folder variables*' }).Count | Should Be 0
+    }
+    It 'reports OK when a real python is on PATH and nothing else is wrong' {
+        $one = { param($n) if ($n -eq 'python.exe') { @('C:\Dev\SDKs\Python\x\python.exe') } else { @() } }
+        $r = @(Run-Check @($uvPy) $okPath $one)
+        $r.Count | Should Be 1
+        $r[0].Status | Should Be 'OK'
+    }
+    It 'is read-only: no install, delete or environment-writing commands in the engine' {
+        $src = Get-Content -LiteralPath "$engine\EnvCheck.ps1", "$engine\Check-Environment.ps1" -Raw | Out-String
+        $src | Should Not Match 'Remove-Item|\.Delete\(|SetEnvironmentVariable|Set-ItemProperty|Start-Process|Invoke-Expression'
+    }
+    $env:LOCALAPPDATA = $realLocal
+}

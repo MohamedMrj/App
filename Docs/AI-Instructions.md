@@ -1,4 +1,4 @@
-Follow my PC rules for everything you create or install.
+﻿Follow my PC rules for everything you create or install.
 
 PLACES
 - New projects go in <DevRoot>\ActiveProjects\<project-name>. One folder per project.
@@ -7,6 +7,10 @@ PLACES
 
 TOOLS
 - Python: use uv, with a project-local .venv and a committed uv.lock.
+- Python is managed by uv and is deliberately NOT on PATH, so bare python, python3 or py will fail.
+  Never conclude Python is missing and never install it. Run uv run <cmd>, uv sync, or find it with
+  uv python find. Check uv python list --only-installed (installs live in <DevRoot>\SDKs\Python).
+  Only if that list is empty, stop and ask me before running uv python install.
 - JavaScript/TypeScript: use pnpm for new projects. Existing repos keep their own package manager.
 - Use my existing caches (<DevRoot>\Caches\...). Do not create new cache folders.
 - Do NOT install anything globally. No global pip/npm packages, no new SDKs, runtimes,

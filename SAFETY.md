@@ -24,6 +24,7 @@ These rules are mandatory. Each one names the mechanism that enforces it.
 | No overwrite | Copies use `FileMode.CreateNew`. Staging folders are renamed into place only if the target does not exist |
 | Package changes | Update/Uninstall on the Packages page: preview and confirmation first, run only through the owning tool (uv, pipx, pnpm, npm) with a command built from a validated name, never deleting files itself, refused when package.json or the lockfile has uncommitted Git changes, and verified afterwards by re-reading the folder |
 | Package scripts | Restore dependencies asks first and warns that package scripts execute code. It uses only the project's own lockfile and package manager, on C: only |
+| Environment check is report-only | `EnvCheck.ps1` only reads PATH, user variables and Python folders. It never installs, removes or edits anything (a unit test fails if write or process-start commands appear). Fixes are described in words for you to do |
 | Git is read-only | `GIT_OPTIONAL_LOCKS=0` (no index refresh writes), `core.fsmonitor=false` (repository config cannot launch a helper), ownership protection left on |
 | No security weakening | Never touches Defender, firewall or updates. The execution-policy bypass applies to the dashboard's own processes only |
 | Administrator rights only when needed | Only Optimize-Windows (separate elevated console) and winget installers' own UAC prompts |
