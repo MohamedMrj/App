@@ -14,7 +14,7 @@ The priorities are the owner's. Each item ships with tests, an updated handbook 
 | 8 | System & Safety Center | **Started in 1.6.0:** read-only health check. Planned: processes, startup, drivers, update status, disk health, restore points, config backups |
 | — | UI | Planned: left navigation in the order above, dark theme, charts |
 | 9 | Scripts and Wi-Fi | **Done in 1.7.0:** 32-button Scripts page and a Wi-Fi and network page. Live signal graph and an Optimize group done in 1.8.0. Speed test and a startup manager (disable/enable) done in 1.9.0. Next: scheduled scripts, a per-script run log in the UI |
-| 10 | Results you can act on | **Planned for 1.12.0:** select rows in a result and act on them (pilot: Update selected / Update all for winget upgrades), with preview, re-validation and verification. Plan: [Docs/Plan-Actionable-Results.md](Docs/Plan-Actionable-Results.md) |
+| 10 | Results you can act on | **Done in 1.12.0:** action buttons and tick lists in the results window; Update selected / Update all for winget upgrades (re-validated, one at a time, verified); open actions for Health check, Startup programs, Find leftovers, services, scheduled tasks, drivers and event logs; Update app on the Apps page; a Back button on every page. Next (from the plan inventory): Install from Search results, Turn off/on selected for Startup programs, moving the clean-up previews' confirmation into the results window. Plan: [Docs/Plan-Actionable-Results.md](Docs/Plan-Actionable-Results.md) |
 
 ## Known technical debt
 

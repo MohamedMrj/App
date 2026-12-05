@@ -2,7 +2,7 @@
 
 Personal Windows 11 storage, software and project management. It has a native Windows Forms dashboard over PowerShell 5.1 engines. There is no service, no web server, no Node/Python dependency and no database.
 
-**Version:** 1.11.1. **User guide:** [Docs/Handbook.md](Docs/Handbook.md), also in the app's **Help** tab (F1).
+**Version:** 1.12.0. **User guide:** [Docs/Handbook.md](Docs/Handbook.md), also in the app's **Help** tab (F1).
 
 ## Run
 On the first start, a short setup window asks a few questions (all optional, all changeable in Settings). It appears only on a fresh install.

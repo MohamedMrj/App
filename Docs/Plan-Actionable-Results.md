@@ -1,6 +1,6 @@
 # Plan: results you can act on (target 1.12.0)
 
-Status: **planned, not started** (written 5 December 2026, after 1.11.1). Start a new session by reading this file, then README, ARCHITECTURE, SAFETY and TESTING.
+Status: **implemented in 1.12.0** (5 December 2026), except the real-machine update of one program, which waits for the owner (see TESTING.md). Decisions taken, as recommended below: native grid (A); Unknown-version programs and self-updating launchers listed unticked and outside Update all; scheduled tasks get **Open Task Scheduler** only (no new rule); the Back button ships together with the result actions in 1.12.0.
 
 ## The problem
 

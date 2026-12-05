@@ -73,3 +73,18 @@ function Get-StartupRows {
 function Get-SystemHealth {
     @(Get-DiskHealthRows) + @(Get-ProtectionRows) + @(Get-UpdateRows) + @(Get-UptimeRows) + @(Get-StartupRows)
 }
+
+# Which harmless fix a row points to (1.12.0; the result window shows one button per fix that applies).
+# Only rows that are not OK get a fix. Fix ids: security | update | disk-scan | startup | '' (none).
+# Nothing here changes anything: each fix only opens a Windows page, the Startup page or a catalog script
+# that keeps its own confirmation.
+function Get-HealthFixId($Row) {
+    if ($null -eq $Row -or $Row.Status -in @('OK', 'Info')) { return '' }
+    switch ([string]$Row.Area) {
+        'Protection' { return 'security' }
+        'Updates'    { return 'update' }
+        'Disks'      { return 'disk-scan' }
+        'Startup'    { return 'startup' }
+    }
+    ''
+}

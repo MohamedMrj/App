@@ -6,6 +6,7 @@
 # Admin: needs an elevated, hidden PowerShell (one UAC prompt for that script only; the dashboard reads its output back).
 # Nothing here touches Defender settings, the firewall, Windows Update or the registry.
 # ASCII-only on purpose.
+. "$PSScriptRoot\Winget.ps1"
 
 function Get-ScriptsLogDir {
     $d = Join-Path $env:LOCALAPPDATA 'SystemManagement\Logs\Scripts'
@@ -158,9 +159,11 @@ function Get-ScriptCatalog {
         $ie = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
         Write-Host ''
         Write-Host ("User proxy enabled: {0}  Server: {1}  Auto-config script: {2}" -f $ie.ProxyEnable, $ie.ProxyServer, $ie.AutoConfigURL) }))
-    $c.Add((New-ScriptItem 'winget-upgrades' 'Inventory' 'Programs with updates (winget)' 'ReadOnly' $false 'Lists programs that have a newer version. Only lists; installs nothing. Update from the Apps page.' 'winget upgrade' {
-        if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { throw 'winget is not available on this PC.' }
-        Invoke-Native 'winget.exe' @('upgrade', '--include-unknown', '--accept-source-agreements') }))
+    $c.Add((New-ScriptItem 'winget-upgrades' 'Inventory' 'Programs with updates (winget)' 'ReadOnly' $false 'Lists programs that have a newer version. Only lists; installs nothing. You can then tick programs in the result and update them (asks first).' 'winget upgrade' {
+        $r = Get-WingetUpgrades
+        foreach ($l in @(Get-WingetCleanLines $r.Text)) { if ($l.Trim()) { Write-Host $l } }
+        # Structured rows for the result's Update buttons (1.12.0). The page itself stays plain text.
+        Save-CatalogResult 'Upgrades.json' ([pscustomobject]@{ Finished = (Get-Date).ToString('o'); Rows = @($r.Rows) }) }))
     $c.Add((New-ScriptItem 'apps-export' 'Inventory' 'Export installed programs to CSV' 'ReadOnly' $false 'Writes a CSV of installed programs (name, version, publisher, size) to Logs\Scripts. Handy before a reset.' 'Read Uninstall registry keys' {
         $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
         $a = @(Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and -not $_.SystemComponent } |
@@ -254,7 +257,17 @@ function Get-ScriptById([string]$Id) {
 }
 
 # Runs one catalog entry. Refuses unknown ids and admin scripts in a non-elevated process.
-function Invoke-CatalogScript([string]$Id) {
+# A catalog script may save structured rows next to its output (the task folder), so the result
+# window can offer actions on exact ids instead of parsing display text.
+$script:CatalogResultFolder = ''
+function Save-CatalogResult([string]$FileName, $Object) {
+    if (-not $script:CatalogResultFolder) { return }
+    if ($FileName -notmatch '^[A-Za-z]+\.json$') { throw "Bad result file name: $FileName" }
+    ConvertTo-Json -InputObject $Object -Depth 6 | Set-Content -LiteralPath (Join-Path $script:CatalogResultFolder $FileName) -Encoding UTF8
+}
+
+function Invoke-CatalogScript([string]$Id, [string]$ResultFolder = '') {
+    $script:CatalogResultFolder = $(if ($ResultFolder -and (Test-Path -LiteralPath $ResultFolder -PathType Container)) { $ResultFolder } else { '' })
     $s = Get-ScriptById $Id
     if (-not $s) { throw "Unknown script id: $Id" }
     if ($s.Admin -and -not (Test-IsAdmin)) { throw "'$($s.Name)' needs administrator rights." }

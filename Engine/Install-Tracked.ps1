@@ -1,15 +1,19 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
-param([ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]+$')][string]$Id,[ValidatePattern('^[^\x00-\x1f"''`$;|&<>]{2,150}$')][string]$Name,[switch]$Apply,[string]$Location,[string]$Version,[ValidateSet('install','uninstall')][string]$Action='install',[switch]$DashboardConfirmed,[string]$AutoLocationRoot,[ValidateScript({Test-Path -LiteralPath $_ -PathType Leaf})][string]$WingetPath)
+param([ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._+-]+$')][string]$Id,[ValidatePattern('^[^\x00-\x1f"''`$;|&<>]{2,150}$')][string]$Name,[switch]$Apply,[string]$Location,[string]$Version,[ValidateSet('install','uninstall','upgrade')][string]$Action='install',[switch]$DashboardConfirmed,[string]$AutoLocationRoot,[ValidateScript({Test-Path -LiteralPath $_ -PathType Leaf})][string]$WingetPath,[switch]$IncludeUnknown,[string]$ResultFile)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\Common.ps1"
 . "$PSScriptRoot\Winget.ps1"
-if($Action -eq 'uninstall' -and ($Location -or $Version)){throw 'Location and Version are install-only options.'}
+if($Action -ne 'install' -and ($Location -or $Version)){throw 'Location and Version are install-only options.'}
+if($Action -eq 'upgrade' -and -not $Id){throw 'Updating needs a package Id.'}
+if($IncludeUnknown -and $Action -ne 'upgrade'){throw 'IncludeUnknown is for updates only.'}
 if(-not $Id -and -not $Name){throw 'Give a package Id, or (uninstall only) the exact name of an installed program.'}
 if($Id -and $Name){throw 'Give either Id or Name, not both.'}
 if($Name -and $Action -ne 'uninstall'){throw 'Name is for uninstalling an installed program only.'}
 $winget=$(if($WingetPath){$WingetPath}else{(Get-Command winget.exe -ErrorAction Stop).Source})
 $argsList=if($Name){@('uninstall','--name',$Name,'--exact')}else{@($Action,'--id',$Id,'--exact','--source','winget')}
+# An update was confirmed in the dashboard with this exact command, agreements included (1.12.0).
+if($Action -eq 'upgrade'){$argsList+=@('--accept-package-agreements','--accept-source-agreements'); if($IncludeUnknown){$argsList+=@('--include-unknown')}}
 if($Location){Assert-ExternalPath $Location}
 if($Location){$argsList+=@('--location',$Location)}
 if($Version){$argsList+=@('--version',$Version)}
@@ -21,6 +25,8 @@ $beforeApps=@(Get-AppSnapshot); $beforeDrives=@(Get-DriveSnapshot)
 Save-Json $beforeApps (Join-Path $run 'BeforeApps.json'); Save-Json $beforeDrives (Join-Path $run 'BeforeDrives.json')
 Save-Json ([pscustomobject]@{Action=$Action;Id=$(if($Id){$Id}else{$Name});RequestedLocation=$Location;RequestedVersion=$Version;Started=(Get-Date).ToString('o')}) (Join-Path $run 'Request.json')
 $exitCode=$null
+$beforeVersion=$null
+if($Action -eq 'upgrade'){$beforeVersion=Get-WingetInstalledVersion $Id $winget; Write-Host ("Installed now: "+$(if($beforeVersion){$beforeVersion}else{'(not found by winget)'}))}
 if($DashboardConfirmed){$argsList+=@('--disable-interactivity')}
 try{
     # Interactive installers remain interactive. Do not silently accept agreements.
@@ -49,6 +55,17 @@ try{
     $delta | Format-Table -AutoSize
     $changes | Format-Table -AutoSize
     Write-Host "Installation records: $run" -ForegroundColor Green
+}
+if($Action -eq 'upgrade'){
+    # Verify by reading the installed version back; the exit code alone never counts as success.
+    $afterVersion=$null; try{ $afterVersion=Get-WingetInstalledVersion $Id $winget }catch{ Write-Host "Could not read the version back: $($_.Exception.Message)" }
+    $o=Get-UpgradeOutcome $beforeVersion $afterVersion '' $exitCode
+    $o | Add-Member -NotePropertyName Id -NotePropertyValue $Id -Force
+    Save-Json $o (Join-Path $run 'Upgrade.json')
+    if($ResultFile){ Save-Json $o $ResultFile }
+    Write-Host ("Result: {0} ({1} -> {2}) {3}" -f $o.Result,$(if($o.Before){$o.Before}else{'?'}),$(if($o.After){$o.After}else{'?'}),$o.Note).Trim() -ForegroundColor $(if($o.Result -eq 'Succeeded'){'Green'}else{'Yellow'})
+    if($o.Result -eq 'Failed' -and $DashboardConfirmed -and -not $ResultFile){throw "Update did not finish: $($o.Note)"}
+    return
 }
 if($null -eq $exitCode -or $exitCode -ne 0){
     $info=Get-WingetExitInfo $exitCode

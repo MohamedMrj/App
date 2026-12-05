@@ -23,6 +23,7 @@ $engine = Join-Path $PSScriptRoot 'Engine'
 . "$engine\Wifi.ps1"
 . "$engine\ResultView.ps1"
 . "$engine\Retention.ps1"
+. "$engine\SystemHealth.ps1"
 $appVersion = $script:PccVersion
 # Themed message dialogs (UiKit: Show-Message). Ask defaults to "No".
 function Alert([string]$message) { [void](Show-Message $message 'PC Control Center' 'info' $false) }
@@ -239,6 +240,7 @@ $script:CardInfo=@{
     'Search'=@{G=0xE721;S='Look up an app by name or ID.'}
     'Details'=@{G=0xE946;S='Show what is known about the selected item.'}
     'Install'=@{G=0xE896;S='Install the selected app. Recorded and asks first.';R='Changes'}
+    'Update app'=@{G=0xE895;S='Update the app whose ID is in the box to its newest version. Asks first.';R='Changes'}
     'Uninstall'=@{G=0xE74D;S='Remove the selected item. Asks first.';R='Danger'}
     'Install history'=@{G=0xE81C;S='Open the log of what was installed through the app.';C='Opens folder'}
     'Find leftovers'=@{G=0xE721;S='Look for files left behind by removed apps.'}
@@ -380,12 +382,12 @@ function Set-Busy([bool]$busy) {
     $canCancel = $busy -and $null -ne $script:task -and -not $script:task.Elevated
     if($cancelButton){$cancelButton.Enabled=$canCancel}
     $busyBar.Visible=$busy; $barCancel.Visible=$canCancel; $barDetails.Visible=$true
-    if($busy){$status.ForeColor=$script:T.Ink}
+    if($busy){$script:status.ForeColor=$script:T.Ink}
 }
 # Status bar message with a state colour: '' | good | warn | bad.
 function Set-Status([string]$text,[string]$state=''){
-    $status.Text=$text
-    $status.ForeColor=switch($state){'good'{$script:T.Good}'warn'{$script:T.Warn}'bad'{$script:T.Bad}default{$script:T.Muted}}
+    $script:status.Text=$text
+    $script:status.ForeColor=switch($state){'good'{$script:T.Good}'warn'{$script:T.Warn}'bad'{$script:T.Bad}default{$script:T.Muted}}
 }
 # Use a child Windows PowerShell 5.1 process to keep the dashboard responsive.
 # User strings are quoted as PowerShell literals, never interpreted as commands.
@@ -394,13 +396,13 @@ function Set-Status([string]$text,[string]$state=''){
 # receives the task folder, so engines can hand back structured results.
 # $stay: keep the user on the current page; progress shows in the status bar.
 # Otherwise the Activity page opens (for tasks whose output is the result).
-function Start-Task([string]$label,[string]$command,[scriptblock]$onSuccess=$null,[string]$cancelWarning='',[bool]$stay=$false,[bool]$showResult=$false) {
+function Start-Task([string]$label,[string]$command,[scriptblock]$onSuccess=$null,[string]$cancelWarning='',[bool]$stay=$false,[bool]$showResult=$false,[scriptblock]$resultActions=$null) {
     Require-Drive
     if($null -ne $script:task){throw 'Another operation is already running.'}
     $dir=New-RunFolder (Join-Path $root 'Logs\Dashboard') 'Task'
     $w=Start-WorkerProcess $command $dir
-    $script:task=[pscustomobject]@{Process=$w.Process;Label=$label;Output=$w.Output;Error=$w.Error;Folder=$dir;Elevated=$false;Completion=$w.Completion;OnSuccess=$onSuccess;Cancelled=$false;CancelWarning=$cancelWarning;ShowResult=$showResult;OutFile='';Marker=''}
-    Set-Busy $true; $status.Text="Running: $label"; Show-ActivityText; $activity.Text="Starting $label..."
+    $script:task=[pscustomobject]@{Process=$w.Process;Label=$label;Output=$w.Output;Error=$w.Error;Folder=$dir;Elevated=$false;Completion=$w.Completion;OnSuccess=$onSuccess;Cancelled=$false;CancelWarning=$cancelWarning;ShowResult=$showResult;OutFile='';Marker='';ResultActions=$resultActions;OriginTab=(Get-TaskOrigin)}
+    Set-ActivityOrigin $script:task.OriginTab; Set-Busy $true; $script:status.Text="Running: $label"; Show-ActivityText; $activity.Text="Starting $label..."
     if(-not $stay){$tabs.SelectedTab=$activityTab}
 }
 function Cancel-Task {
@@ -429,7 +431,12 @@ $pageHeader=New-Object Windows.Forms.Panel; $pageHeader.Dock='Top'; $pageHeader.
 $pageTitle=New-Object Windows.Forms.Label; $pageTitle.AutoSize=$true; $pageTitle.Location=New-Object Drawing.Point(26,14); $pageTitle.Font=New-Object Drawing.Font('Segoe UI Semibold',20)
 $pageSub=New-Object Windows.Forms.Label; $pageSub.AutoSize=$true; $pageSub.Location=New-Object Drawing.Point(29,54); $pageSub.Name='muted'; $pageSub.Font=New-Object Drawing.Font('Segoe UI',10)
 $headerActions=New-Object Windows.Forms.FlowLayoutPanel; $headerActions.Dock='Right'; $headerActions.FlowDirection='RightToLeft'; $headerActions.AutoSize=$true; $headerActions.Padding=New-Object Windows.Forms.Padding(0,22,22,0); $headerActions.WrapContents=$false
-$pageHeader.Controls.Add($headerActions); $pageHeader.Controls.Add($pageTitle); $pageHeader.Controls.Add($pageSub)
+# Back button next to the page title (1.12.0): returns to the previous page. Alt+Left and the mouse back button do the same.
+$backButton=New-Object Windows.Forms.Button; $backButton.AutoSize=$true; $backButton.MinimumSize=New-Object Drawing.Size(0,32); $backButton.Height=32; $backButton.Location=New-Object Drawing.Point(22,20)
+$backButton.Padding=New-Object Windows.Forms.Padding(6,0,10,0); $backButton.ImageAlign='MiddleLeft'; $backButton.TextImageRelation='ImageBeforeText'; $backButton.Visible=$false; $backButton.TabStop=$true
+Set-ButtonRole $backButton 'secondary'
+$backButton.Add_Click({ try{ Go-Back }catch{ Set-Status $_.Exception.Message 'warn' } })
+$pageHeader.Controls.Add($headerActions); $pageHeader.Controls.Add($pageTitle); $pageHeader.Controls.Add($pageSub); $pageHeader.Controls.Add($backButton)
 # The TabControl always draws a border; it is clipped by a host panel so
 # only its page area (DisplayRectangle) is visible.
 $tabHost=New-Object Windows.Forms.Panel; $tabHost.Dock='Fill'
@@ -458,7 +465,7 @@ $sideFoot.Add_Paint({ param($s,$e) try{ $pn=New-Object Drawing.Pen $script:T.Sid
 $sidebar.Controls.Add($navList); $sidebar.Controls.Add($sideFoot); $sidebar.Controls.Add($brand)
 $bottomBar=New-Object Windows.Forms.Panel; $bottomBar.Dock='Bottom'; $bottomBar.Height=42; $bottomBar.Name='surface'; $bottomBar.Padding=New-Object Windows.Forms.Padding(18,7,12,7)
 $busyBar=New-Object Windows.Forms.ProgressBar; $busyBar.Style='Marquee'; $busyBar.MarqueeAnimationSpeed=30; $busyBar.Dock='Left'; $busyBar.Width=120; $busyBar.Visible=$false
-$status=New-Object Windows.Forms.Label; $status.Dock='Fill'; $status.TextAlign='MiddleLeft'; $status.AutoEllipsis=$true; $status.Text='Ready'; $status.Padding=New-Object Windows.Forms.Padding(10,0,0,0)
+$status=New-Object Windows.Forms.Label; $script:status.Dock='Fill'; $script:status.TextAlign='MiddleLeft'; $script:status.AutoEllipsis=$true; $script:status.Text='Ready'; $script:status.Padding=New-Object Windows.Forms.Padding(10,0,0,0)
 $barButtons=New-Object Windows.Forms.FlowLayoutPanel; $barButtons.Dock='Right'; $barButtons.AutoSize=$true; $barButtons.FlowDirection='RightToLeft'; $barButtons.WrapContents=$false; $barButtons.Name='surface'
 $barCancel=New-Object Windows.Forms.Button; $barCancel.Text='Cancel'; $barCancel.Size=New-Object Drawing.Size(90,28); $barCancel.Margin=New-Object Windows.Forms.Padding(4,0,0,0); $barCancel.Visible=$false; Set-ButtonRole $barCancel 'danger'
 $barCancel.Add_Click({ try{ Cancel-Task }catch{ Alert $_.Exception.Message } })
@@ -533,6 +540,7 @@ function Set-AdvancedMode([bool]$on,[bool]$save=$true){
     # Leave an advanced page that is being hidden (Activity stays reachable from the status bar).
     $cur=$script:pages | Where-Object { $_.Tab -eq $tabs.SelectedTab } | Select-Object -First 1
     if(-not $on -and $cur -and $cur.Advanced -and $cur.Tab -ne $activityTab){ $tabs.SelectedTab=$homeTab }
+    try{ Update-BackButton }catch{}
     if($save){ try{ $s=Get-PccSettings; $s.ShowAdvanced=$on; Save-PccSettings $s }catch{ Set-Status "Setting not saved: $($_.Exception.Message)" 'warn' } }
     if($script:advCheck){ $script:advCheck.Checked=$on }
 }
@@ -547,7 +555,78 @@ function Update-Nav {
         if($p.Tab -eq $cur){ $pageTitle.Text=$p.Title; $pageSub.Text=$p.Subtitle }
     }
 }
-$tabs.Add_SelectedIndexChanged({ try{ Update-Nav; if($tabs.SelectedTab -eq $softwareTab -and $script:appsDirty){ $form.Cursor=[Windows.Forms.Cursors]::WaitCursor; try{ Refresh-Apps } finally { $form.Cursor=[Windows.Forms.Cursors]::Default } }; if($tabs.SelectedTab -eq $projectsTab -or $tabs.SelectedTab -eq $homeTab){ Invalidate-Charts }; if($tabs.SelectedTab -eq $helpTab -and $helpSplit.Width -gt 700 -and $helpSplit.SplitterDistance -lt 300){ $helpSplit.SplitterDistance=320 } }catch{} })
+# ---- Navigation history (1.12.0): a small back stack of visited pages --------
+# Pages are only hidden, never rebuilt, so going back keeps scroll position, filters and the selected row.
+$script:navHistory=New-Object 'System.Collections.Generic.List[object]'
+$script:navCurrent=$null; $script:navGoingBack=$false
+function Push-NavHistory($tab){
+    if(-not $tab){ return }
+    $n=$script:navHistory.Count
+    if($n -and $script:navHistory[$n-1] -eq $tab){ return }   # no repeats of the same page
+    $script:navHistory.Add($tab)
+    while($script:navHistory.Count -gt 20){ $script:navHistory.RemoveAt(0) }
+}
+# The page Back would open: the newest entry that is reachable (never one hidden by simple mode) and not the current page.
+function Get-BackTarget {
+    for($i=$script:navHistory.Count-1;$i -ge 0;$i--){
+        $t=$script:navHistory[$i]
+        if($t -ne $tabs.SelectedTab -and (Test-PageReachable $t)){ return $t }
+    }
+    $null
+}
+function Update-BackButton {
+    $t=Get-BackTarget
+    if($t){
+        $p=Get-PageRecord $t
+        $backButton.Text=([string][char]0x2190)+' Back to '+$p.NavText
+        $backButton.Visible=$true
+        $pageTitle.Left=$backButton.Right+12
+    } else { $backButton.Visible=$false; $pageTitle.Left=26 }
+    $pageSub.Left=$pageTitle.Left+3
+}
+function Go-Back {
+    $t=Get-BackTarget
+    if(-not $t){ return }
+    # Drop entries newer than the target (and unreachable ones on the way).
+    while($script:navHistory.Count -and $script:navHistory[$script:navHistory.Count-1] -ne $t){ $script:navHistory.RemoveAt($script:navHistory.Count-1) }
+    if($script:navHistory.Count){ $script:navHistory.RemoveAt($script:navHistory.Count-1) }
+    $script:navGoingBack=$true
+    try{ $tabs.SelectedTab=$t } finally { $script:navGoingBack=$false }
+    Update-BackButton
+}
+function Clear-NavHistory { $script:navHistory.Clear(); Update-BackButton }
+$tabs.Add_SelectedIndexChanged({
+    try{
+        $cur=$tabs.SelectedTab
+        if(-not $script:navGoingBack -and $script:navCurrent -and $script:navCurrent -ne $cur){ Push-NavHistory $script:navCurrent }
+        $script:navCurrent=$cur
+        Update-BackButton
+    }catch{}
+})
+# Mouse back button (XButton1) anywhere in the main window: a message filter sees it before child controls do.
+try{
+    Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
+namespace PCC {
+    public class BackButtonFilter : System.Windows.Forms.IMessageFilter {
+        public event System.EventHandler Back;
+        public bool PreFilterMessage(ref System.Windows.Forms.Message m) {
+            // WM_XBUTTONUP = 0x020C; HIWORD(wParam) 1 = XBUTTON1 (back).
+            if (m.Msg == 0x020C && ((m.WParam.ToInt64() >> 16) & 0xFFFF) == 1) {
+                if (Back != null) Back(this, System.EventArgs.Empty);
+                return false;
+            }
+            return false;
+        }
+    }
+}
+'@ -ErrorAction Stop
+}catch{}
+try{
+    $script:backFilter=New-Object PCC.BackButtonFilter
+    $script:backFilter.add_Back({ try{ if([Windows.Forms.Form]::ActiveForm -eq $form){ Go-Back } }catch{} })
+    [Windows.Forms.Application]::AddMessageFilter($script:backFilter)
+}catch{}
+$tabs.Add_SelectedIndexChanged({ try{ Update-Nav;if($tabs.SelectedTab -eq $softwareTab -and $script:appsDirty){ $form.Cursor=[Windows.Forms.Cursors]::WaitCursor; try{ Refresh-Apps } finally { $form.Cursor=[Windows.Forms.Cursors]::Default } }; if($tabs.SelectedTab -eq $projectsTab -or $tabs.SelectedTab -eq $homeTab){ Invalidate-Charts }; if($tabs.SelectedTab -eq $helpTab -and $helpSplit.Width -gt 700 -and $helpSplit.SplitterDistance -lt 300){ $helpSplit.SplitterDistance=320 } }catch{} })
 [void](Primary (Btn $headerActions 'Refresh' { Refresh-All } $false))
 [void](Btn $headerActions 'Help  (F1)' { Show-ContextHelp } $false)
 
@@ -751,6 +830,7 @@ $softwareRow.Controls.Add($package)
 [void](Add-ActionCard $softwareRow 'Search' { Package-Search })
 [void](Add-ActionCard $softwareRow 'Details' { Package-Details })
 [void](Primary (Add-ActionCard $softwareRow 'Install' { Package-Action 'install' }))
+[void](Add-ActionCard $softwareRow 'Update app' { Start-ProgramUpdate @(Get-PackageId) })
 [void](Add-ActionCard $softwareRow 'Uninstall' { Package-Action 'uninstall' })
 $locRow=Panel-Flow; $softwareBar.Controls.Add($locRow); $locRow.Controls.Add((Text-Label 'Install folder (optional)'))
 $location=Box-Input $locRow 300
@@ -903,6 +983,89 @@ $toolsRow=Panel-Flow; $toolsRow.Name='bigrow'; $systemBody.Controls.Add($toolsRo
 [void](Add-ActionCard $toolsRow 'Dashboard files' { Open-Local $PSScriptRoot } $false)
 Tab-Layout $systemTab $systemBody $systemBar
 # ---- Scripts page: one-click tools from the fixed catalog (Engine\Scripts.ps1) ----
+# ---- Actions on results (1.12.0) ----------------------------------------------------------
+# Harmless "open" actions use a fixed list of Windows tools: no text from a result reaches a command line.
+$script:windowsTools=@{
+    services=@('services.msc'); taskschd=@('taskschd.msc'); devmgmt=@('devmgmt.msc'); eventvwr=@('eventvwr.msc')
+    reliability=@('perfmon.exe','/rel'); security=@('windowsdefender:'); update=@('ms-settings:windowsupdate'); startupapps=@('ms-settings:startupapps')
+    storage=@('ms-settings:storagesense'); envvars=@('rundll32.exe','sysdm.cpl,EditEnvironmentVariables')
+}
+function Open-WindowsTool([string]$key){
+    if(-not $script:windowsTools.ContainsKey($key)){ throw "Unknown Windows tool: $key" }
+    $t=$script:windowsTools[$key]
+    if($t.Count -gt 1){ Start-Process -FilePath $t[0] -ArgumentList $t[1] } else { Start-Process -FilePath $t[0] }
+}
+function New-OpenAction([string]$text,[string]$key){ @{Text=$text;Kind='open';Needs='none';Run=[scriptblock]::Create("Open-WindowsTool '$key'")} }
+function New-PageAction([string]$text,[string]$tabVar){ @{Text=$text;Kind='open';Needs='none';Close=$true;Run=[scriptblock]::Create("`$tabs.SelectedTab=`$$tabVar")} }
+# Catalog script id -> builder (param: task folder) returning an action spec, or $null.
+$script:resultActionBuilders=@{
+    'winget-upgrades'={ param($folder) Get-UpgradeActionSpec $folder }
+    'startup-items'={ param($folder) @{Actions=@((New-PageAction 'Open Startup page' 'startupTab'),(New-OpenAction 'Windows startup settings' 'startupapps'))} }
+    'services-stopped'={ param($folder) @{Actions=@((New-OpenAction 'Open Services' 'services'))} }
+    'scheduled-tasks'={ param($folder) @{Actions=@((New-OpenAction 'Open Task Scheduler' 'taskschd'))} }
+    'drivers'={ param($folder) @{Actions=@((New-OpenAction 'Open Device Manager' 'devmgmt'))} }
+    'disk-smart'={ param($folder) @{Actions=@((New-OpenAction 'Open Reliability Monitor' 'reliability'),(New-OpenAction 'Open Event Viewer' 'eventvwr'))} }
+    'crash-history'={ param($folder) @{Actions=@((New-OpenAction 'Open Reliability Monitor' 'reliability'),(New-OpenAction 'Open Event Viewer' 'eventvwr'))} }
+    'recent-errors'={ param($folder) @{Actions=@((New-OpenAction 'Open Event Viewer' 'eventvwr'),(New-OpenAction 'Open Reliability Monitor' 'reliability'))} }
+}
+function Get-ResultActionBuilder([string]$id){ if($script:resultActionBuilders.ContainsKey($id)){ $script:resultActionBuilders[$id] }else{ $null } }
+# Programs with updates: rows come from Upgrades.json (written by the catalog script), keyed by winget Id.
+function Get-UpgradeActionSpec([string]$folder){
+    $f=Join-Path $folder 'Upgrades.json'
+    if(-not (Test-Path -LiteralPath $f)){ return $null }
+    $d=ConvertFrom-Json -InputObject (Get-Content -LiteralPath $f -Raw)
+    $rows=@(foreach($r in @($d.Rows)){ if($null -ne $r -and (Test-WingetId ([string]$r.Id))){ $r } })
+    if(-not $rows.Count){ return $null }
+    $script:upgradeKnown=@{}; foreach($r in $rows){ $script:upgradeKnown[[string]$r.Id]=$r }
+    @{
+        Hint='Tick the programs to update, then click Update selected. Update all skips the ones with a note. Nothing changes until you confirm.'
+        Columns=@('Program','Installed','New version','Note')
+        Rows=@(foreach($r in $rows){ @{Id=[string]$r.Id;Values=@([string]$r.Name,[string]$r.Version,[string]$r.Available,[string]$r.Note);Checked=[bool]$r.InAll;Selectable=[bool]$r.Selectable;InAll=[bool]$r.InAll} })
+        Actions=@(
+            @{Text='Update selected';Kind='change';Needs='selection';Run={ param($ids) Start-ProgramUpdate $ids }}
+            @{Text='Update all';Kind='change';Needs='all';Run={ param($ids) Start-ProgramUpdate $ids }}
+            (New-PageAction 'Open Apps page' 'softwareTab')
+        )
+    }
+}
+# Update chosen programs: confirmation with the exact commands, then ONE worker task (Engine\Update-Programs.ps1)
+# that re-reads the update list, refuses ids that left it and verifies each program by reading its version back.
+$script:upgradeKnown=@{}
+function Start-ProgramUpdate([string[]]$ids){
+    if($null -ne $script:task){ throw 'Another operation is already running.' }
+    $ids=@($ids | Where-Object { Test-WingetId $_ } | Select-Object -Unique)
+    if(-not $ids.Count){ throw 'Choose at least one program.' }
+    $lines=New-Object 'System.Collections.Generic.List[string]'
+    $lines.Add("Update $($ids.Count) program(s), one at a time:"); $lines.Add('')
+    foreach($id in $ids){
+        $k=$script:upgradeKnown[$id]
+        $lines.Add($(if($k){"  $($k.Name)   $($k.Version) -> $($k.Available)"}else{"  $id"}))
+        $lines.Add("    winget upgrade --id $id --exact --source winget --accept-package-agreements --accept-source-agreements$(if($k -and $k.Unknown){' --include-unknown'})")
+    }
+    $lines.Add('')
+    $lines.Add('What happens:')
+    $lines.Add('  - The update list is read again first. A program that no longer has an update is skipped.')
+    $lines.Add('  - Each program is updated on its own, then its installed version is read back to confirm the update.')
+    $lines.Add('  - The package agreements of these programs are accepted for you (that is what the command above says).')
+    $lines.Add('  - An installer may show its own window or a Windows permission prompt (UAC). Close the programs first if you can.')
+    $lines.Add('  - Every update is recorded under Logs\Installations, like installs.')
+    $r=Show-TextDialog 'Update programs?' ($lines -join "`r`n") "Update $($ids.Count) program(s)" ''
+    if(-not $r.OK){ Set-Status 'Nothing was changed.'; return }
+    $cmd='& '+(Quote-PS (Join-Path $engine 'Update-Programs.ps1'))+' -Ids '+((@($ids | ForEach-Object { Quote-PS $_ })) -join ',')+' -ResultFolder __TASK_FOLDER__'
+    $script:appsDirty=$true
+    Start-Task "Updating $($ids.Count) program(s)" $cmd { param($folder) Show-UpdateSummary $folder } 'Cancelling stops after the program that is being updated now; an installer that already started may still finish.' $false $false
+}
+function Show-UpdateSummary([string]$folder){
+    $d=ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $folder 'UpdateResult.json') -Raw)
+    $rows=@($d.Rows | Where-Object { $null -ne $_ })
+    $ok=@($rows | Where-Object { $_.Result -eq 'Succeeded' }).Count
+    $table=($rows | ForEach-Object { [pscustomobject]@{Program=$_.Program;Before=$_.Before;After=$(if($_.After){$_.After}else{'-'});Result=$_.Result;Note=$_.Note} } | Format-Table -AutoSize | Out-String -Width 400).Trim()
+    $verdict="Updated $ok of $($rows.Count) program(s)."
+    $tone=$(if($ok -eq $rows.Count){'good'}elseif($ok){'warn'}else{'bad'})
+    Set-Status $verdict $(if($tone -eq 'good'){'good'}elseif($tone -eq 'warn'){'warn'}else{'bad'})
+    $text=$table+"`r`n`r`nEach result was checked by reading the installed version back. Succeeded = the new version is installed. Unchanged = winget finished but the version did not move. Refused = nothing was run."
+    Show-ResultViewer 'Program updates' $text '' $verdict $tone
+}
 function Get-ScriptHistoryPath { Join-Path (Get-ScriptsLogDir) 'History.csv' }
 function Get-ScriptLastRuns {
     $h=@{}; $p=Get-ScriptHistoryPath
@@ -921,9 +1084,9 @@ function Start-CatalogScript([string]$id){
     $runner=Quote-PS (Join-Path $engine 'Run-Script.ps1')
     Add-ScriptHistory $s.Id
     if($s.Admin){
-        [void](Start-ElevatedTask $s.Name ('& '+$runner+' -Id '+(Quote-PS $s.Id)))
+        [void](Start-ElevatedTask $s.Name ('& '+$runner+' -Id '+(Quote-PS $s.Id)) (Get-ResultActionBuilder $s.Id))
     } else {
-        Start-Task $s.Name ('& '+$runner+' -Id '+(Quote-PS $s.Id)) { param($folder) Update-ScriptTips } '' $false $true
+        Start-Task $s.Name ('& '+$runner+' -Id '+(Quote-PS $s.Id)+' -ResultFolder __TASK_FOLDER__') { param($folder) Update-ScriptTips } '' $false $true (Get-ResultActionBuilder $s.Id)
     }
 }
 $script:scriptItems=New-Object 'System.Collections.Generic.List[object]'
@@ -1128,7 +1291,7 @@ $helpCmdBar=Panel-Flow; $helpCmdBar.Dock='Bottom'
 $helpCmdBar.Controls.Add((Text-Label 'Commands in this section'))
 $helpCmds=New-Object PCC.UiCombo; $helpCmds.DropDownStyle='DropDownList'; $helpCmds.Width=430; $helpCmds.Font=New-Object Drawing.Font('Consolas',9.5); $helpCmdBar.Controls.Add($helpCmds)
 [void](Btn $helpCmdBar 'Copy command' { Copy-HelpCommand } $false)
-[void](Btn $helpCmdBar 'Copy section text' { if($script:helpCurrent){[Windows.Forms.Clipboard]::SetText($script:helpCurrent.Body);$status.Text='Section copied to the clipboard.'} } $false)
+[void](Btn $helpCmdBar 'Copy section text' { if($script:helpCurrent){[Windows.Forms.Clipboard]::SetText($script:helpCurrent.Body);$script:status.Text='Section copied to the clipboard.'} } $false)
 [void](Btn $helpCmdBar 'Open handbook file' { Open-Local (Get-HandbookPath) } $false)
 $helpSplit.Panel2.Controls.Add($helpView); $helpSplit.Panel2.Controls.Add($helpCmdBar)
 $helpTab.Controls.Add($helpSplit)
@@ -1138,18 +1301,57 @@ $activityTab=Tab-New 'Activity' 'Activity' 'Live output of the current or last o
 $cancelButton=Btn $activityBar 'Cancel operation' { Cancel-Task } $false
 Set-ButtonRole $cancelButton 'danger'; $cancelButton.Enabled=$false
 [void](Btn $activityBar 'Open task logs' { Open-Local (Join-Path $root 'Logs\Dashboard') } $false)
-[void](Btn $activityBar 'Back to Home' { $tabs.SelectedTab=$homeTab } $false)
+# Back to the page the task was started from (1.12.0); Home stays in the sidebar.
+$script:activityOrigin=$null
+$script:activityBackBtn=Btn $activityBar 'Back to Home' { Go-ActivityOrigin } $false
+$script:activityBackBtn.Tag.Glyph=0xE72B; Set-BtnIcon $script:activityBackBtn
+# The last result's actions (for example Update selected) stay one click away after its window was closed.
+$script:activityResult=$null
+$script:activityActBtn=Btn $activityBar 'Actions for this result...' { Open-ActivityResult } $true
+$script:activityActBtn.Visible=$false
 $activity=New-Object Windows.Forms.TextBox; $activity.Multiline=$true; $activity.ReadOnly=$true; $activity.ScrollBars='Both'; $activity.WordWrap=$false; $activity.Font=New-Object Drawing.Font('Consolas',10); $activity.Text='Ready. Start an operation using the dashboard.'
 $script:activityWeb=$null; $script:activityFriendly=$false
 $script:activityToggle=Btn $activityBar 'Show text output' { Toggle-ActivityView } $false
 Tab-Layout $activityTab $activity $activityBar
 function Show-ActivityText { try{ if($script:activityWeb){ $script:activityWeb.Visible=$false }; $activity.Visible=$true; $script:activityFriendly=$false; $script:activityToggle.Text='Show friendly view' }catch{} }
-function Show-ActivityFriendly([string]$title,[string]$text,[string]$status,[string]$verdict){
+function Show-ActivityFriendly([string]$title,[string]$text,[string]$tone,[string]$verdict){
     try{
-        if(-not $script:activityWeb){ $script:activityWeb=New-ResultBrowser $title $text $status $verdict; $activity.Parent.Controls.Add($script:activityWeb); $script:activityWeb.BringToFront() }
-        else { Set-BrowserHtml $script:activityWeb (Get-ResultHtml $title $text $status $verdict) }
+        if(-not $script:activityWeb){ $script:activityWeb=New-ResultBrowser $title $text $tone $verdict; $activity.Parent.Controls.Add($script:activityWeb); $script:activityWeb.BringToFront() }
+        else { Set-BrowserHtml $script:activityWeb (Get-ResultHtml $title $text $tone $verdict) }
         $script:activityWeb.Visible=$true; $activity.Visible=$false; $script:activityFriendly=$true; $script:activityToggle.Text='Show text output'
     }catch{ Show-ActivityText }
+}
+function Set-ActivityResult([string]$title,[string]$text,[string]$htmlPath,[string]$verdict,[string]$tone,$spec){
+    $script:activityResult=$(if($spec -and @(Get-SpecValue $spec 'Actions' @()).Count){ @{Title=$title;Text=$text;Html=$htmlPath;Verdict=$verdict;Tone=$tone;Spec=$spec} }else{ $null })
+    $script:activityActBtn.Visible=($null -ne $script:activityResult)
+}
+function Open-ActivityResult {
+    $r=$script:activityResult; if(-not $r){ return }
+    Show-ResultViewer $r.Title $r.Text $r.Html $r.Verdict $r.Tone $r.Spec
+}
+function Get-PageRecord($tab){ $script:pages | Where-Object { $_.Tab -eq $tab } | Select-Object -First 1 }
+# A page is reachable when its sidebar entry is showing (advanced pages only in advanced mode).
+function Test-PageReachable($tab){
+    $p=Get-PageRecord $tab
+    if(-not $p){ return $false }
+    -not ($p.Advanced -and -not $script:showAdvanced)
+}
+# Where a task was started from: the current page, unless that is Activity itself (then keep the earlier origin).
+function Get-TaskOrigin {
+    $cur=$tabs.SelectedTab
+    if($cur -and $cur -ne $activityTab){ return $cur }
+    if($script:activityOrigin){ return $script:activityOrigin }
+    $homeTab
+}
+function Set-ActivityOrigin($tab){
+    if(-not $tab -or $tab -eq $activityTab){ $tab=$homeTab }
+    $script:activityOrigin=$tab
+    $p=Get-PageRecord $tab
+    $script:activityBackBtn.Text="Back to $(if($p){$p.NavText}else{'Home'})"
+}
+function Go-ActivityOrigin {
+    $t=$script:activityOrigin
+    $tabs.SelectedTab=$(if($t -and (Test-PageReachable $t)){ $t }else{ $homeTab })
 }
 function Toggle-ActivityView { if($script:activityFriendly){ Show-ActivityText } elseif($script:activityWeb){ $script:activityWeb.Visible=$true; $activity.Visible=$false; $script:activityFriendly=$true; $script:activityToggle.Text='Show text output' } }
 # Settings: external drive, appearance, maintenance.
@@ -1450,7 +1652,7 @@ function Save-AuditLabel {
     if(Test-Path -LiteralPath $p){[IO.File]::Replace($tmp,$p,($p+'.bak.'+[guid]::NewGuid().ToString('N')))}else{[IO.File]::Move($tmp,$p)}
     Refresh-Reports
     for($i=0;$i -lt $script:reports.Count;$i++){if($script:reports[$i].Name -eq $name){$compareTo.SelectedIndex=$i;break}}
-    $status.Text='Name saved. The storage check files themselves are unchanged.'
+    $script:status.Text='Name saved. The storage check files themselves are unchanged.'
 }
 function Show-AuditRuns {
     $rows=@(foreach($r in @(Get-AuditRuns)){
@@ -1795,7 +1997,7 @@ function Load-ProjectIndex {
         $idx=ConvertFrom-Json -InputObject (Get-Content -LiteralPath $p -Raw)
         $script:projectIndexTime=[string]$idx.ScannedAt
         foreach($r in $idx.Projects){ if($null -ne $r){ $script:projectIndex[([string]$r.Path).ToLowerInvariant()]=$r } }
-    }catch{ $status.Text="Project index unreadable: $($_.Exception.Message)" }
+    }catch{ $script:status.Text="Project index unreadable: $($_.Exception.Message)" }
 }
 function Get-Prop($o,[string]$n){ if($null -ne $o -and $o.PSObject.Properties[$n]){$o.$n}else{$null} }
 function Refresh-ProjectSummary {
@@ -1947,17 +2149,90 @@ function Get-ResultPalette {
     $T=$script:T
     @{Bg=(ConvertTo-HtmlColor $T.Bg);Surface=(ConvertTo-HtmlColor $T.Surface);Ink=(ConvertTo-HtmlColor $T.Ink);Muted=(ConvertTo-HtmlColor $T.Muted);Border=(ConvertTo-HtmlColor $T.Border);Accent=(ConvertTo-HtmlColor $T.Accent);Good=(ConvertTo-HtmlColor $T.Good);Warn=(ConvertTo-HtmlColor $T.Warn);Bad=(ConvertTo-HtmlColor $T.Bad)}
 }
-function Get-ResultHtml([string]$title,[string]$text,[string]$status='',[string]$verdict=''){ ConvertTo-ResultHtml $title $text $status $verdict (Get-ResultPalette) }
+function Get-ResultHtml([string]$title,[string]$text,[string]$tone='',[string]$verdict=''){ ConvertTo-ResultHtml $title $text $tone $verdict (Get-ResultPalette) }
 function Set-BrowserHtml($web,[string]$html){ $web.DocumentText=$html }
-function New-ResultBrowser([string]$title,[string]$text,[string]$status='',[string]$verdict=''){
+function New-ResultBrowser([string]$title,[string]$text,[string]$tone='',[string]$verdict=''){
     $web=New-Object Windows.Forms.WebBrowser; $web.Dock='Fill'; $web.ScriptErrorsSuppressed=$true; $web.AllowWebBrowserDrop=$false; $web.IsWebBrowserContextMenuEnabled=$false; $web.WebBrowserShortcutsEnabled=$true
     # Links in a result never navigate away from it.
     $web.Add_Navigating({ param($s,$e) if($e.Url.AbsoluteUri -notmatch '^about:'){ $e.Cancel=$true } })
-    Set-BrowserHtml $web (Get-ResultHtml $title $text $status $verdict)
+    Set-BrowserHtml $web (Get-ResultHtml $title $text $tone $verdict)
     $web
 }
-function Show-ResultViewer([string]$title,[string]$text,[string]$htmlPath='',[string]$verdict='',[string]$status=''){
-    $d=New-Object Windows.Forms.Form; $d.Text=$title; $d.Size=New-Object Drawing.Size(1040,720); $d.StartPosition='CenterParent'; $d.Font=$font; $d.MinimizeBox=$false
+# ---- Result actions (1.12.0): an optional action spec turns a result into something you can act on ----
+# Spec: @{ Hint='...'; Columns=@('Program','Installed',...);
+#          Rows=@( @{ Id='GitHub.cli'; Values=@(...); Checked=$true; Selectable=$true; InAll=$true } ... );
+#          Actions=@( @{ Text='Update selected'; Kind='change'|'danger'|'open'; Needs='selection'|'one'|'all'|'none'; Run={ param($ids) ... }; Close=$true } ) }
+# Rules: only ids leave the window (never display text); change/danger actions close the window first and
+# then confirm and start ONE worker task, whose engine re-validates every id against fresh data.
+# The page above the grid stays inert HTML. Names here avoid the script-level controls the timer uses.
+function Get-SpecValue($h,[string]$k,$default){ if($h -is [hashtable] -and $h.ContainsKey($k)){ $h[$k] }else{ $default } }
+function Get-ActionIds($grid,$spec,[string]$needs){
+    $rows=@(Get-SpecValue $spec 'Rows' @())
+    switch($needs){
+        'none' { return }
+        'all'  { foreach($r in $rows){ if((Get-SpecValue $r 'Selectable' $true) -and (Get-SpecValue $r 'InAll' $true)){ [string]$r.Id } }; return }
+    }
+    $ids=New-Object 'System.Collections.Generic.List[string]'
+    if($grid){ foreach($gr in $grid.Rows){ $r=$rows[$gr.Index]; if([bool]$gr.Cells['Pick'].Value -and (Get-SpecValue $r 'Selectable' $true)){ $ids.Add([string]$r.Id) } } }
+    if($needs -eq 'one'){
+        if($ids.Count -eq 0 -and $grid -and $grid.CurrentRow){ $r=$rows[$grid.CurrentRow.Index]; if(Get-SpecValue $r 'Selectable' $true){ $ids.Add([string]$r.Id) } }
+        if($ids.Count -ne 1){ return }
+    }
+    $ids.ToArray()
+}
+function Update-ActionButtons($dialog){
+    $st=$dialog.Tag; if(-not $st){ return }
+    $running=($null -ne $script:task)
+    foreach($b in $st.Buttons){
+        $a=$b.Tag.Action; $needs=[string](Get-SpecValue $a 'Needs' 'selection'); $kind=[string](Get-SpecValue $a 'Kind' 'open')
+        $n=@(Get-ActionIds $st.Grid $st.Spec $needs).Count
+        $b.Enabled=(($needs -eq 'none') -or $n -gt 0) -and -not ($running -and $kind -ne 'open')
+        if($needs -in @('selection','all') -and $b.Tag.BaseText){ $b.Text=$(if($n){"$($b.Tag.BaseText) ($n)"}else{$b.Tag.BaseText}) }
+    }
+    if($st.Count){
+        $picked=@(Get-ActionIds $st.Grid $st.Spec 'selection').Count
+        $st.Count.Text="$picked of $(@($st.Spec.Rows).Count) ticked"
+    }
+}
+function Invoke-ResultAction($button){
+    $t=$button.Tag; $dialog=$t.Dialog; $st=$dialog.Tag; $a=$t.Action
+    $ids=@(Get-ActionIds $st.Grid $st.Spec ([string](Get-SpecValue $a 'Needs' 'selection')))
+    $kind=[string](Get-SpecValue $a 'Kind' 'open')
+    if((Get-SpecValue $a 'Close' ($kind -ne 'open'))){ $st.Chosen=@{Action=$a;Ids=$ids}; $dialog.DialogResult='OK'; $dialog.Close(); return }
+    try{ & $a.Run $ids }catch{ Alert $_.Exception.Message }
+}
+function New-ActionGrid($spec){
+    $grid=New-Object Windows.Forms.DataGridView
+    $grid.Dock='Fill'; $grid.AllowUserToAddRows=$false; $grid.AllowUserToDeleteRows=$false; $grid.AllowUserToResizeRows=$false; $grid.RowHeadersVisible=$false
+    $grid.MultiSelect=$false; $grid.SelectionMode='FullRowSelect'; $grid.AutoSizeColumnsMode='Fill'; $grid.EditMode='EditOnEnter'
+    $pick=New-Object Windows.Forms.DataGridViewCheckBoxColumn; $pick.Name='Pick'; $pick.HeaderText=''; $pick.Width=44; $pick.AutoSizeMode='None'; $pick.FillWeight=10
+    [void]$grid.Columns.Add($pick)
+    $cols=@(Get-SpecValue $spec 'Columns' @('Item'))
+    for($i=0;$i -lt $cols.Count;$i++){ $c=New-Object Windows.Forms.DataGridViewTextBoxColumn; $c.Name="C$i"; $c.HeaderText=[string]$cols[$i]; $c.ReadOnly=$true; $c.FillWeight=$(if($i -eq $cols.Count-1 -and $cols.Count -gt 2){220}else{100}); [void]$grid.Columns.Add($c) }
+    foreach($r in @(Get-SpecValue $spec 'Rows' @())){
+        $vals=@(Get-SpecValue $r 'Values' @([string]$r.Id))
+        $sel=[bool](Get-SpecValue $r 'Selectable' $true)
+        $cells=New-Object 'System.Collections.Generic.List[object]'; $cells.Add(($sel -and [bool](Get-SpecValue $r 'Checked' $false)))
+        for($i=0;$i -lt $cols.Count;$i++){ $cells.Add($(if($i -lt $vals.Count){[string]$vals[$i]}else{''})) }
+        $ix=$grid.Rows.Add($cells.ToArray())
+        if(-not $sel){ $grid.Rows[$ix].Cells['Pick'].ReadOnly=$true; $grid.Rows[$ix].DefaultCellStyle.ForeColor=$script:T.Muted }
+    }
+    Set-GridTheme $grid
+    $grid.Add_CurrentCellDirtyStateChanged({ param($s,$e) if($s.IsCurrentCellDirty){ [void]$s.CommitEdit('CurrentCellChange') } })
+    $grid.Add_CellValueChanged({ param($s,$e) try{ Update-ActionButtons $s.FindForm() }catch{} })
+    $grid.Add_CurrentCellChanged({ param($s,$e) try{ Update-ActionButtons $s.FindForm() }catch{} })
+    # Space ticks the current row wherever the focus is in it (keyboard use).
+    $grid.Add_KeyDown({ param($s,$e)
+        if($e.KeyCode -eq 'Space' -and $s.CurrentRow -and -not $s.CurrentRow.Cells['Pick'].ReadOnly -and $s.CurrentCell.ColumnIndex -ne 0){
+            $c=$s.CurrentRow.Cells['Pick']; $c.Value=-not [bool]$c.Value; $e.Handled=$true; $e.SuppressKeyPress=$true
+        } })
+    $grid.Add_CellDoubleClick({ param($s,$e) if($e.RowIndex -ge 0 -and $e.ColumnIndex -gt 0){ $c=$s.Rows[$e.RowIndex].Cells['Pick']; if(-not $c.ReadOnly){ $c.Value=-not [bool]$c.Value } } })
+    $grid
+}
+# Test hook (smoke test): called with the dialog once it is shown.
+$script:ViewerShownHook=$null
+function Show-ResultViewer([string]$title,[string]$text,[string]$htmlPath='',[string]$verdict='',[string]$tone='',$actions=$null){
+    $d=New-Object Windows.Forms.Form; $d.Text=$title; $d.Size=New-Object Drawing.Size(1040,$(if($actions -and @(Get-SpecValue $actions 'Rows' @()).Count){800}else{720})); $d.StartPosition='CenterParent'; $d.Font=$font; $d.MinimizeBox=$false
     $box=New-Object Windows.Forms.TextBox; $box.Multiline=$true; $box.ReadOnly=$true; $box.ScrollBars='Both'; $box.WordWrap=$false; $box.Dock='Fill'; $box.Font=New-Object Drawing.Font('Consolas',10); $box.BackColor=[Drawing.Color]::White
     $box.Text=$(if($text){$text}else{'(The run produced no text output.)'}); $box.SelectionStart=0; $box.SelectionLength=0
     $web=$null
@@ -1966,11 +2241,34 @@ function Show-ResultViewer([string]$title,[string]$text,[string]$htmlPath='',[st
             $web=New-Object Windows.Forms.WebBrowser; $web.Dock='Fill'; $web.ScriptErrorsSuppressed=$true
             $web.Navigate((New-Object Uri $htmlPath).AbsoluteUri)
         } else {
-            $web=New-ResultBrowser $title $text $status $verdict
+            $web=New-ResultBrowser $title $text $tone $verdict
         }
         $box.Visible=$false
     }catch{ $web=$null; $box.Visible=$true }
     $bar=Panel-Flow; $bar.Dock='Bottom'
+    $state=@{Spec=$actions;Grid=$null;Buttons=(New-Object 'System.Collections.Generic.List[object]');Chosen=$null;Count=$null}
+    $d.Tag=$state
+    $pane=$null
+    if($actions){
+        foreach($a in @(Get-SpecValue $actions 'Actions' @())){
+            $kind=[string](Get-SpecValue $a 'Kind' 'open')
+            $ab=New-Object Windows.Forms.Button; $ab.Text=[string]$a.Text; $ab.AutoSize=$true; $ab.MinimumSize=New-Object Drawing.Size(150,34)
+            $ab.Name=$(switch($kind){'change'{'change'}'danger'{'danger'}default{'secondary'}})
+            $ab.Tag=@{Action=$a;Dialog=$d;BaseText=[string]$a.Text}
+            $ab.Add_Click({ param($s,$e) Invoke-ResultAction $s })
+            $bar.Controls.Add($ab); $state.Buttons.Add($ab)
+        }
+        if(@(Get-SpecValue $actions 'Rows' @()).Count){
+            $grid=New-ActionGrid $actions; $state.Grid=$grid
+            $pane=New-Object Windows.Forms.Panel; $pane.Dock='Bottom'; $pane.Name='surface'; $pane.Padding=New-Object Windows.Forms.Padding(10,4,10,4)
+            $pane.Height=[math]::Min(300,[math]::Max(150,84+36*@($actions.Rows).Count))
+            $head=New-Object Windows.Forms.Panel; $head.Dock='Top'; $head.Height=30
+            $hint=New-Object Windows.Forms.Label; $hint.Dock='Fill'; $hint.TextAlign='MiddleLeft'; $hint.AutoEllipsis=$true; $hint.Text=[string](Get-SpecValue $actions 'Hint' 'Tick the rows you want, then click a button below. Nothing changes until you confirm.')
+            $cnt=New-Object Windows.Forms.Label; $cnt.Dock='Right'; $cnt.Width=150; $cnt.TextAlign='MiddleRight'; $cnt.Name='muted'; $state.Count=$cnt
+            $head.Controls.Add($hint); $head.Controls.Add($cnt)
+            $pane.Controls.Add($grid); $pane.Controls.Add($head)
+        }
+    }
     if($web){
         $tg=New-Object Windows.Forms.Button; $tg.Text='Show text output'; $tg.AutoSize=$true; $tg.MinimumSize=New-Object Drawing.Size(160,34)
         $tg.Add_Click({ if($web.Visible){ $web.Visible=$false; $box.Visible=$true; $tg.Text='Show friendly view' } else { $box.Visible=$false; $web.Visible=$true; $tg.Text='Show text output' } }.GetNewClosure())
@@ -1978,13 +2276,19 @@ function Show-ResultViewer([string]$title,[string]$text,[string]$htmlPath='',[st
     }
     $cp=New-Object Windows.Forms.Button; $cp.Text='Copy text'; $cp.AutoSize=$true; $cp.MinimumSize=New-Object Drawing.Size(120,34)
     $cp.Add_Click({ try{ [Windows.Forms.Clipboard]::SetText($box.Text) }catch{} }.GetNewClosure()); $bar.Controls.Add($cp)
-    $cl=New-Object Windows.Forms.Button; $cl.Text='Close'; $cl.AutoSize=$true; $cl.MinimumSize=New-Object Drawing.Size(110,34); $cl.DialogResult='Cancel'; $bar.Controls.Add($cl); $d.CancelButton=$cl; $cl.Name='primary'
+    $cl=New-Object Windows.Forms.Button; $cl.Text='Close'; $cl.AutoSize=$true; $cl.MinimumSize=New-Object Drawing.Size(110,34); $cl.DialogResult='Cancel'; $bar.Controls.Add($cl); $d.CancelButton=$cl
+    $cl.Name=$(if($state.Buttons.Count){'secondary'}else{'primary'})
     if($web){ $d.Controls.Add($web) }
     $d.Controls.Add($box)
     if($verdict -and ($htmlPath -or -not $web)){ $hd=New-Object Windows.Forms.Label; $hd.Text=$verdict; $hd.Dock='Top'; $hd.Height=36; $hd.TextAlign='MiddleLeft'; $hd.Padding=New-Object Windows.Forms.Padding(10,0,0,0); $hd.Font=New-Object Drawing.Font('Segoe UI Semibold',11); $d.Controls.Add($hd) }
+    if($pane){ $d.Controls.Add($pane) }
     $d.Controls.Add($bar)
     Apply-Theme $d
-    try{ [void](Show-Styled $d) } finally { if($web){ $web.Dispose() }; $d.Dispose() }
+    $d.Add_Shown({ param($s,$e) try{ Update-ActionButtons $s; if($s.Tag.Grid){ [void]$s.Tag.Grid.Focus() } }catch{}; if($script:ViewerShownHook){ try{ & $script:ViewerShownHook $s }catch{} } })
+    $chosen=$null
+    try{ [void](Show-Styled $d); $chosen=$state.Chosen } finally { if($web){ $web.Dispose() }; $d.Dispose() }
+    # Change actions run after the window is gone, so their confirmation and task own the screen.
+    if($chosen){ try{ & $chosen.Action.Run $chosen.Ids }catch{ Alert $_.Exception.Message } }
 }
 function Show-HtmlReport([string]$title,[string]$path){
     if(-not (Test-Path -LiteralPath $path -PathType Leaf)){ throw "Report not found: $path" }
@@ -1992,7 +2296,7 @@ function Show-HtmlReport([string]$title,[string]$path){
 }
 # Administrator tasks: a hidden elevated PowerShell writes its output to a file; the app tails it into Activity
 # and shows the finished result in the viewer. One UAC prompt, no console window.
-function Start-ElevatedTask([string]$label,[string]$innerCommand){
+function Start-ElevatedTask([string]$label,[string]$innerCommand,[scriptblock]$resultActions=$null){
     Require-Drive
     if($null -ne $script:task){ throw 'Another operation is already running.' }
     $dir=New-RunFolder (Join-Path $root 'Logs\Dashboard') 'Task'
@@ -2002,8 +2306,8 @@ function Start-ElevatedTask([string]$label,[string]$innerCommand){
     $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     try{ $proc=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-EncodedCommand',$encoded) -Verb RunAs -PassThru }
     catch{ Alert 'Windows did not grant administrator rights, so nothing was run.'; return $false }
-    $script:task=[pscustomobject]@{Process=$proc;Label=$label;Output='';Error='';Folder=$dir;Elevated=$true;Completion=$null;OnSuccess=$null;Cancelled=$false;CancelWarning='';ShowResult=$true;OutFile=$out;Marker=$mk}
-    Set-Busy $true; $status.Text="Running: $label (administrator)"; $tabs.SelectedTab=$activityTab; Show-ActivityText; $activity.Text="Running $label with administrator rights. The result appears here and in a results window when it finishes."
+    $script:task=[pscustomobject]@{Process=$proc;Label=$label;Output='';Error='';Folder=$dir;Elevated=$true;Completion=$null;OnSuccess=$null;Cancelled=$false;CancelWarning='';ShowResult=$true;OutFile=$out;Marker=$mk;ResultActions=$resultActions;OriginTab=(Get-TaskOrigin)}
+    Set-ActivityOrigin $script:task.OriginTab; Set-Busy $true; $script:status.Text="Running: $label (administrator)"; $tabs.SelectedTab=$activityTab; Show-ActivityText; $activity.Text="Running $label with administrator rights. The result appears here and in a results window when it finishes."
     $true
 }
 function Format-Preflight($pre){
@@ -2031,7 +2335,7 @@ function Start-ArchivePreflight {
         $text=Format-Preflight $pre
         if(@($pre.Blockers).Count){ Show-TextDialog 'Archive not possible' $text | Out-Null; return }
         $answer=Show-TextDialog "Archive $($pre.ProjectName)?" $text 'Archive (copy + verify)' 'I have reviewed the warnings above'
-        if(-not $answer.OK){ $status.Text='Archive cancelled. Nothing was changed.'; return }
+        if(-not $answer.OK){ $script:status.Text='Archive cancelled. Nothing was changed.'; return }
         if(@($pre.Warnings).Count -and -not $answer.Checked){ Alert 'Tick the review box to confirm you read the warnings. Nothing was changed.'; return }
         $excl=$(if(@($pre.Excluded).Count){' -ExcludeDependencies'}else{''})
         Start-Task "Archive $($pre.ProjectName) to external drive" (PM-Command ('-Action Archive -Path '+(Quote-PS $pre.ProjectPath)+$excl+' -ResultFolder __TASK_FOLDER__')) {
@@ -2069,7 +2373,7 @@ function Start-RemoveSource {
         'Close VS Code, terminals, servers and Unity for this project first.'
     ) -join "`r`n"
     $answer=Show-TextDialog "Remove local copy of $($m.ProjectName)?" $text 'Verify and delete local copy' '' $m.ProjectName
-    if(-not $answer.OK){ $status.Text='Removal cancelled. Nothing was changed.'; return }
+    if(-not $answer.OK){ $script:status.Text='Removal cancelled. Nothing was changed.'; return }
     Start-Task "Remove local copy: $($m.ProjectName)" (PM-Command ('-Action RemoveSource -ArchiveId '+(Quote-PS $m.Id)+' -ConfirmName '+(Quote-PS $m.ProjectName)+' -ResultFolder __TASK_FOLDER__')) {
         param($f) Alert 'Local copy removed after full verification. The archive remains on the external drive.'
     } 'Cancelling during verification is safe. Cancelling during deletion leaves a partially deleted C: folder; the verified archive is unaffected.' $true
@@ -2167,14 +2471,14 @@ function Restore-ProjectDependencies {
 function Refresh-DevTools {
     $rows=@(foreach($n in @('git.exe','code.cmd','uv.exe','python.exe','node.exe','npm.cmd','pnpm.cmd','gh.exe','pwsh.exe','wsl.exe','docker.exe')){
         $c=Get-Command $n -ErrorAction SilentlyContinue | Select-Object -First 1
-        $status=if($c){'Found on PATH'}else{'Not found on PATH'}; $path=if($c){$c.Source}else{''}
+        $toolState=if($c){'Found on PATH'}else{'Not found on PATH'}; $path=if($c){$c.Source}else{''}
         if(-not $c -and $n -eq 'python.exe'){
             # uv keeps Python outside PATH on purpose; say so instead of implying it is missing.
             $sdk=Join-Path (Get-PccSettings).DevRoot 'SDKs\Python'
             $found=@(Get-ChildItem -LiteralPath $sdk -Filter python.exe -Recurse -Depth 2 -File -ErrorAction SilentlyContinue | Select-Object -First 1)
-            if($found.Count){ $status='Installed by uv (not on PATH on purpose: use uv run / uv python find)'; $path=$found[0].FullName }
+            if($found.Count){ $toolState='Installed by uv (not on PATH on purpose: use uv run / uv python find)'; $path=$found[0].FullName }
         }
-        [pscustomobject]@{Tool=$n;Status=$status;Path=$path}
+        [pscustomobject]@{Tool=$n;Status=$toolState;Path=$path}
     })
     Fill-Grid $devToolsGrid $rows @('Tool','Status','Path')
 }
@@ -2305,7 +2609,15 @@ function Start-HealthCheck {
         $bad=@($main | Where-Object { $_.Status -eq 'Attention' }).Count; $warn=@($main | Where-Object { $_.Status -eq 'Warning' }).Count
         $head=if($bad){"$bad thing(s) need attention."}elseif($warn){"$warn thing(s) are worth a look."}else{'Everything that could be checked looks fine.'}
         $lines=@(foreach($r in $main){ "[{0}]  {1}: {2}`r`n        {3}" -f $r.Status,$r.Area,$r.Item,$r.Detail })
-        [void](Show-TextDialog 'System health' (($head,'')+$lines -join "`r`n") 'Close' '')
+        $text=(($head,'')+$lines) -join "`r`n"
+        $fixes=@($main | ForEach-Object { Get-HealthFixId $_ } | Where-Object { $_ } | Select-Object -Unique)
+        $acts=New-Object 'System.Collections.Generic.List[object]'
+        if($fixes -contains 'update'){ $acts.Add((New-OpenAction 'Open Windows Update' 'update')) }
+        if($fixes -contains 'security'){ $acts.Add((New-OpenAction 'Open Windows Security' 'security')) }
+        if($fixes -contains 'disk-scan'){ $acts.Add(@{Text='Scan disk C:...';Kind='open';Needs='none';Close=$true;Run={ param($ids) Start-CatalogScript 'chkdsk-scan' }}) }
+        if($fixes -contains 'startup'){ $acts.Add((New-PageAction 'Open Startup page' 'startupTab')) }
+        $tone=$(if($bad){'bad'}elseif($warn){'warn'}else{'good'})
+        Show-ResultViewer 'System health' $text '' $head $tone $(if($acts.Count){ @{Actions=$acts.ToArray()} }else{ $null })
     } '' $true
 }
 # ---- Duplicate files ----------------------------------------------------------
@@ -2386,6 +2698,15 @@ function Start-DuplicateScan {
     } '' $true
 }
 # ---- Leftovers (report only) ---------------------------------------------------
+$script:leftoverPaths=@()
+# Opens only a folder that the last leftover scan listed, and only if it still exists and is not a link.
+function Open-LeftoverFolder([string]$path){
+    if($script:leftoverPaths -cnotcontains $path){ throw 'That folder is not in the last leftover result.' }
+    $i=Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    if(-not $i -or -not $i.PSIsContainer){ throw "The folder no longer exists: $path" }
+    if(Test-Link $i){ throw 'That folder is a link; open it yourself if you want to follow it.' }
+    Start-Process -FilePath 'explorer.exe' -ArgumentList ('"'+$i.FullName+'"')
+}
 function Start-LeftoverScan {
     Start-Task 'Looking for leftover folders (report only)' ('& '+(Quote-PS (Join-Path $engine 'Find-Leftovers.ps1'))+' -ResultFolder __TASK_FOLDER__') {
         param($folder)
@@ -2395,7 +2716,18 @@ function Start-LeftoverScan {
         $total=[long]0; foreach($r in $rows){ $total+=[long]$r.Bytes }
         $lines=@(foreach($r in $rows){ "[{0}]  {1}   {2}`r`n    {3}`r`n    {4}" -f $r.Confidence,(Format-Size ([long]$r.Bytes)),$r.Path,$r.Where,$r.Reason })
         $text=(@("$($rows.Count) folder(s), about $(Format-Size $total) in total, that no installed program accounts for.",'','These are QUESTIONS, not verdicts. This tool never deletes anything here.','High = an earlier inventory listed a program with this name that is no longer installed.','Medium = no match, 5 MB or more, untouched for 180+ days.','','Before removing anything yourself: open the folder, look at what is inside, and make sure it is not data you still need (saved games, settings, licences).','',($lines -join "`r`n`r`n"))) -join "`r`n"
-        [void](Show-TextDialog 'Possible leftover folders' $text 'Close' '')
+        # Report only (SAFETY.md): the result offers Open folder and Copy path, never delete.
+        $spec=@{
+            Hint='Select a folder to open it in File Explorer and look inside. This tool never deletes anything.'
+            Columns=@('Confidence','Size','Folder','Why it is listed')
+            Rows=@(foreach($r in $rows){ @{Id=[string]$r.Path;Values=@([string]$r.Confidence,(Format-Size ([long]$r.Bytes)),[string]$r.Path,[string]$r.Reason);Checked=$false;InAll=$false} })
+            Actions=@(
+                @{Text='Open folder';Kind='open';Needs='one';Run={ param($ids) Open-LeftoverFolder $ids[0] }}
+                @{Text='Copy path';Kind='open';Needs='one';Run={ param($ids) [Windows.Forms.Clipboard]::SetText([string]$ids[0]); Set-Status 'Path copied to the clipboard.' }}
+            )
+        }
+        $script:leftoverPaths=@($rows | ForEach-Object { [string]$_.Path })
+        Show-ResultViewer 'Possible leftover folders' $text '' "$($rows.Count) possible leftover folder(s). Report only: nothing is deleted." 'warn' $spec
     } '' $true
 }
 # ---- Dev storage report shown as a table (read-only) ---------------------------
@@ -2695,7 +3027,7 @@ function Show-HelpSection($s){
 function Copy-HelpCommand {
     if(-not $script:helpCurrent -or $helpCmds.SelectedIndex -lt 0){throw 'This section has no commands.'}
     [Windows.Forms.Clipboard]::SetText($script:helpCurrent.Code[$helpCmds.SelectedIndex])
-    $status.Text='Command copied. Review it and replace example names before running it in a terminal.'
+    $script:status.Text='Command copied. Review it and replace example names before running it in a terminal.'
 }
 function Show-Help([string]$topic){
     if(-not $script:helpSections.Count){Load-Help}
@@ -2705,8 +3037,8 @@ function Show-Help([string]$topic){
     if($s){ for($i=0;$i -lt $script:helpShown.Count;$i++){ if($script:helpShown[$i] -eq $s){$helpList.SelectedIndex=$i;break} } }
 }
 function Show-ContextHelp { $name=[string]$tabs.SelectedTab.Text; if($name -eq 'Projects' -and [string]$projectView.SelectedItem -eq 'Archives'){$name='Archives'}; Show-Help $name }
-$helpList.Add_SelectedIndexChanged({ try{ if($helpList.SelectedIndex -ge 0 -and $helpList.SelectedIndex -lt $script:helpShown.Count){Show-HelpSection $script:helpShown[$helpList.SelectedIndex]} }catch{$status.Text=$_.Exception.Message} })
-$helpSearch.Add_TextChanged({ try{ Filter-Help }catch{$status.Text=$_.Exception.Message} })
+$helpList.Add_SelectedIndexChanged({ try{ if($helpList.SelectedIndex -ge 0 -and $helpList.SelectedIndex -lt $script:helpShown.Count){Show-HelpSection $script:helpShown[$helpList.SelectedIndex]} }catch{$script:status.Text=$_.Exception.Message} })
+$helpSearch.Add_TextChanged({ try{ Filter-Help }catch{$script:status.Text=$_.Exception.Message} })
 # ---- External drive registration ------------------------------------------
 function Register-ExternalDrive {
     $s=Get-PccSettings; $letter=$s.ExternalDrive.Letter
@@ -2752,13 +3084,13 @@ $tabs.Add_SelectedIndexChanged({ try{ if($tabs.SelectedTab -eq $packagesTab -and
 $appFilter.Add_TextChanged({ try{ Show-Apps }catch{ Set-Status $_.Exception.Message 'warn' } })
 $appSystem.Add_CheckedChanged({ try{ Show-Apps }catch{ Set-Status $_.Exception.Message 'warn' } })
 $reportPick.Add_SelectedIndexChanged({
-    try { if($script:refreshingReports){return}; if($reportPick.SelectedIndex -ge 0 -and $reportPick.SelectedIndex -lt $script:reports.Count){$script:selectedAudit=$script:reports[$reportPick.SelectedIndex].FullName;Refresh-ReportGrid} }catch{$status.Text=$_.Exception.Message}
+    try { if($script:refreshingReports){return}; if($reportPick.SelectedIndex -ge 0 -and $reportPick.SelectedIndex -lt $script:reports.Count){$script:selectedAudit=$script:reports[$reportPick.SelectedIndex].FullName;Refresh-ReportGrid} }catch{$script:status.Text=$_.Exception.Message}
 })
 $compareTo.Add_SelectedIndexChanged({if(-not $script:refreshingReports){Update-AuditNameInput}})
-$projectView.Add_SelectedIndexChanged({try{Refresh-Projects}catch{$status.Text=$_.Exception.Message}})
-$projectFilter.Add_TextChanged({try{Refresh-Projects}catch{$status.Text=$_.Exception.Message}})
-$viewPick.Add_SelectedIndexChanged({try{Refresh-ReportGrid}catch{$status.Text=$_.Exception.Message}})
-$filter.Add_TextChanged({try{Refresh-ReportGrid}catch{$status.Text=$_.Exception.Message}})
+$projectView.Add_SelectedIndexChanged({try{Refresh-Projects}catch{$script:status.Text=$_.Exception.Message}})
+$projectFilter.Add_TextChanged({try{Refresh-Projects}catch{$script:status.Text=$_.Exception.Message}})
+$viewPick.Add_SelectedIndexChanged({try{Refresh-ReportGrid}catch{$script:status.Text=$_.Exception.Message}})
+$filter.Add_TextChanged({try{Refresh-ReportGrid}catch{$script:status.Text=$_.Exception.Message}})
 $timer=New-Object Windows.Forms.Timer; $timer.Interval=1200
 # Read-TaskLog / Read-TaskErrors / Get-WorkerOutcome: Engine\Worker.ps1.
 $timer.Add_Tick({
@@ -2772,7 +3104,7 @@ $timer.Add_Tick({
             # Live progress in the status bar: the latest line of output.
             $last=@(($message -split "`r?`n") | Where-Object { $_ -match '\S' } | Select-Object -Last 1)
             $tail=if($last.Count){ ' -  '+(($last[0] -replace '^\d\d:\d\d:\d\d\s+','').Trim()) }else{''}
-            if(-not $t.Process.HasExited){ $status.Text="Running: $($t.Label)$tail" }
+            if(-not $t.Process.HasExited){ $script:status.Text="Running: $($t.Label)$tail" }
         } elseif($t.OutFile){
             $live=ConvertTo-ViewText (Read-SharedText $t.OutFile)
             if($live -and $activity.Text -ne $live){ $activity.Text=$live; $activity.SelectionStart=$activity.TextLength; $activity.ScrollToCaret() }
@@ -2807,7 +3139,9 @@ $timer.Add_Tick({
             $kind=if($null -eq $outcome){''}else{$outcome.Outcome}
             $short=switch($kind){'Succeeded'{"Done: $($t.Label)"}'Failed'{"Failed: $($t.Label)"}'Cancelled'{"Cancelled: $($t.Label)"}'Unverified'{"Could not verify: $($t.Label)"}default{$result}}
             Set-Status $short $(switch($kind){'Succeeded'{'good'}'Failed'{'bad'}'Unverified'{'warn'}'Cancelled'{'warn'}default{''}})
+            $spec=$null; if($kind -eq 'Succeeded' -and $t.ResultActions){ try{ $spec=& $t.ResultActions $t.Folder }catch{ $spec=$null } }
             Show-ActivityFriendly $t.Label $message $(switch($kind){'Succeeded'{'good'}'Failed'{'bad'}'Cancelled'{'warn'}'Unverified'{'warn'}default{''}}) $short
+            Set-ActivityResult $t.Label (ConvertTo-ViewText $message) (Get-ReportPath $message) $short $(switch($kind){'Succeeded'{'good'}'Failed'{'bad'}default{'warn'}}) $spec
             # Problems must never go unnoticed while the user is on another page.
             if($kind -in @('Failed','Unverified') -and $tabs.SelectedTab -ne $activityTab -and -not $t.ShowResult){
                 if(Ask "$short`r`n`r`n$result`r`n`r`nShow the details now?"){ $tabs.SelectedTab=$activityTab }
@@ -2816,20 +3150,21 @@ $timer.Add_Tick({
                 try{ & $t.OnSuccess $t.Folder }catch{ Alert $_.Exception.Message }
             }
             if($t.ShowResult -and $kind -ne 'Cancelled'){
-                try{ Show-ResultViewer $t.Label (ConvertTo-ViewText $message) (Get-ReportPath $message) $short $(switch($kind){'Succeeded'{'good'}'Failed'{'bad'}default{'warn'}}) }catch{ Alert $_.Exception.Message }
+                try{ Show-ResultViewer $t.Label (ConvertTo-ViewText $message) (Get-ReportPath $message) $short $(switch($kind){'Succeeded'{'good'}'Failed'{'bad'}default{'warn'}}) $spec }catch{ Alert $_.Exception.Message }
             }
         }
-    }catch{$status.Text="Activity monitor: $($_.Exception.Message)"}
+    }catch{$script:status.Text="Activity monitor: $($_.Exception.Message)"}
 })
 $form.Add_FormClosing({param($sender,$eventArgs) if($null -ne $script:task -and -not $script:task.Elevated){$eventArgs.Cancel=$true;Alert 'Something is still running. Wait until it finishes, or click Cancel in the bar at the bottom.'}})
-$form.Add_KeyDown({param($sender,$e) if($e.KeyCode -eq 'F1'){ $e.Handled=$true; try{ Show-ContextHelp }catch{ $status.Text=$_.Exception.Message } } })
+$form.Add_KeyDown({param($sender,$e) if($e.KeyCode -eq 'F1'){ $e.Handled=$true; try{ Show-ContextHelp }catch{ $script:status.Text=$_.Exception.Message } } elseif($e.Alt -and $e.KeyCode -eq 'Left'){ $e.Handled=$true; $e.SuppressKeyPress=$true; try{ Go-Back }catch{} } })
 Build-Nav @(@{Section='Overview'},'Home',@{Section='Your PC'},'Storage & reports','Cleanup','Projects','Software','Packages',@{Section='Tools'},'Scripts','Wi-Fi','Startup',@{Section='Help and settings'},'Help','Settings',@{Section='Advanced';Advanced=$true},'Audit history','Development','Dev tools','System','Activity')
 Apply-AppTheme
 Set-AdvancedMode ([bool]((Get-PccSettings).ShowAdvanced)) $false
 $tabs.SelectedTab=$homeTab; Update-Nav
-try { Refresh-All } catch { Set-Status "Initial refresh failed: $($_.Exception.Message)" 'bad'; Alert $status.Text }
+$script:navCurrent=$homeTab; Clear-NavHistory; Set-ActivityOrigin $homeTab
+try { Refresh-All } catch { Set-Status "Initial refresh failed: $($_.Exception.Message)" 'bad'; Alert $script:status.Text }
 try { Load-Help } catch { Set-Status "Help unavailable: $($_.Exception.Message)" 'warn' }
-if($status.Text -eq 'Ready'){ Set-Status "Ready. Everything here is read-only until you confirm an action." }
+if($script:status.Text -eq 'Ready'){ Set-Status "Ready. Everything here is read-only until you confirm an action." }
 Invoke-AutoTidy $true
 $timer.Start()
 # Automated UI smoke test (Tests\Smoke-Dashboard.ps1): exercises read-only
@@ -2906,6 +3241,41 @@ if($env:PCC_SMOKE_RESULT){
             $lines.Add("FRIENDLY OK rows=$rows hasTitle=$($inner -match 'Smoke result') hasGit=$($inner -match 'Git.Git') hasOk=$($inner -match 'OK')")
             if($rows -lt 3 -or $inner -notmatch 'Git.Git'){ $lines.Add('FRIENDLY FAIL page did not render') }
         }catch{ $lines.Add("FRIENDLY FAIL $($_.Exception.Message)") }        try{ $tmp=Join-Path $env:TEMP 'pcc-smoke-report.html'; Set-Content -LiteralPath $tmp -Value '<html><body><h1>Smoke</h1></body></html>'; $rp=Get-ReportPath "x`r`nReport: $tmp"; $vt=ConvertTo-ViewText ("a"+[char]0+"b`nc"); $lines.Add("VIEWER OK reportPath=$($rp -eq $tmp) text=[$($vt -replace "`r`n",'|')] none=[$(Get-ReportPath 'Report: C:\nope.html')]"); if($rp -ne $tmp -or $vt -ne "ab`r`nc"){ $lines.Add('VIEWER FAIL') }; $script:smokeHtml=$tmp }catch{ $lines.Add("VIEWER FAIL $($_.Exception.Message)") }
+        # Result actions (1.12.0): a viewer with a fake spec; read the grid and buttons, then close with nothing run.
+        try{
+            $script:smokeView=''; $script:smokeRan=$false
+            $script:ViewerShownHook={ param($dlg)
+              try{
+                if($env:PCC_SMOKE_SHOTS){ $sw=[Diagnostics.Stopwatch]::StartNew(); while($sw.ElapsedMilliseconds -lt 2500){ [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 50 }; $dlg.TopMost=$true; [Windows.Forms.Application]::DoEvents(); $bmp=New-Object Drawing.Bitmap $dlg.Width,$dlg.Height; $gr=[Drawing.Graphics]::FromImage($bmp); $gr.CopyFromScreen($dlg.Location,[Drawing.Point]::Empty,$dlg.Size); $gr.Dispose(); $bmp.Save((Join-Path $env:PCC_SMOKE_SHOTS 'ResultActions.png'),[Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose() }
+                $g=$dlg.Tag.Grid; $bs=$dlg.Tag.Buttons.ToArray()
+                $before=(@($bs | ForEach-Object { "$($_.Tag.BaseText)=$($_.Enabled)" }) -join ',')
+                $g.Rows[1].Cells['Pick'].Value=$true; Update-ActionButtons $dlg
+                $sel=(@(Get-ActionIds $g $dlg.Tag.Spec 'selection') -join '+'); $all=(@(Get-ActionIds $g $dlg.Tag.Spec 'all') -join '+')
+                $g.Rows[0].Cells['Pick'].Value=$false; $g.Rows[1].Cells['Pick'].Value=$false; Update-ActionButtons $dlg
+                $none="$($bs[0].Enabled)"
+                $script:task=[pscustomobject]@{Elevated=$false}; Update-ActionButtons $dlg; $busy="change=$($bs[1].Enabled) open=$($bs[2].Enabled)"; $script:task=$null
+                $script:smokeView="rows=$($g.Rows.Count) cols=$($g.Columns.Count) pinnedLocked=$($g.Rows[2].Cells['Pick'].ReadOnly) before=[$before] selected=$sel all=$all emptySelectionEnabled=$none busy=[$busy] count=[$($dlg.Tag.Count.Text)] role=$($bs[0].Name)"
+              }catch{ $script:smokeView="hook error: $($_.Exception.Message)" } finally { $script:task=$null; $dlg.DialogResult='Cancel'; $dlg.Close() }
+            }
+            $spec=@{Columns=@('Program','Installed','New version','Note');Rows=@(@{Id='A.B';Values=@('A','1','2','');Checked=$true;InAll=$true},@{Id='C.D';Values=@('C','1','2','unknown');Checked=$false;InAll=$false},@{Id='P.Q';Values=@('P','1','2','pinned');Selectable=$false;InAll=$false});Actions=@(@{Text='Update selected';Kind='change';Needs='selection';Run={ $script:smokeRan=$true }},@{Text='Update all';Kind='change';Needs='all';Run={ $script:smokeRan=$true }},(New-OpenAction 'Open Services' 'services'))}
+            Show-ResultViewer 'Smoke actions' "Name Id`r`n-------`r`nA    A.B" '' 'Done' 'good' $spec
+            $script:ViewerShownHook=$null
+            $lines.Add("ACTIONS OK $($script:smokeView) ran=$($script:smokeRan)")
+            if($script:smokeView -notmatch 'rows=3 ' -or $script:smokeView -notmatch 'selected=A\.B\+C\.D ' -or $script:smokeView -notmatch 'all=A\.B ' -or $script:smokeView -notmatch 'emptySelectionEnabled=False' -or $script:smokeView -notmatch 'busy=\[change=False open=True\]' -or $script:smokeView -notmatch 'pinnedLocked=True' -or $script:smokeView -notmatch 'role=change' -or $script:smokeRan){ $lines.Add('ACTIONS FAIL grid or buttons') }
+            $u=Get-UpgradeActionSpec $env:TEMP; $lines.Add("ACTIONS SPEC missing-file=$($null -eq $u) builders=$($script:resultActionBuilders.Count)")
+        }catch{ $script:ViewerShownHook=$null; $lines.Add("ACTIONS FAIL $($_.Exception.Message)") }
+        # Back navigation (1.12.0).
+        try{
+            Set-AdvancedMode $false $false
+            $tabs.SelectedTab=$homeTab; Clear-NavHistory
+            $tabs.SelectedTab=$scriptsTab; $tabs.SelectedTab=$activityTab; $lab=$backButton.Text; Go-Back; $r1=$tabs.SelectedTab.Text
+            $tabs.SelectedTab=$homeTab; Clear-NavHistory; $tabs.SelectedTab=$softwareTab; $tabs.SelectedTab=$helpTab; Go-Back; $r2=$tabs.SelectedTab.Text; Go-Back; $r3=$tabs.SelectedTab.Text
+            Clear-NavHistory; Go-Back; $r4=$tabs.SelectedTab.Text
+            Set-AdvancedMode $true $false; $tabs.SelectedTab=$homeTab; Clear-NavHistory; $tabs.SelectedTab=$historyTab; $tabs.SelectedTab=$homeTab; Set-AdvancedMode $false $false; $vis=$backButton.Visible; Go-Back; $r5=$tabs.SelectedTab.Text
+            Set-ActivityOrigin $scriptsTab; $r6=$script:activityBackBtn.Text; Go-ActivityOrigin; $r7=$tabs.SelectedTab.Text; Set-ActivityOrigin $homeTab; $tabs.SelectedTab=$homeTab; Clear-NavHistory
+            $lines.Add("NAVBACK OK label=[$($lab.Substring(1).Trim())] scripts-activity-back=$r1 apps-help-back=$r2 back-again=$r3 empty=$r4 hiddenSkipped=$r5 visible=$vis activity=[$r6] -> $r7")
+            if($r1 -ne 'Scripts' -or $r2 -ne 'Software' -or $r3 -ne 'Home' -or $r4 -ne 'Home' -or $r5 -ne 'Home' -or $vis -or $r6 -ne 'Back to Scripts' -or $r7 -ne 'Scripts' -or $lab -notmatch 'Back to Scripts'){ $lines.Add('NAVBACK FAIL') }
+        }catch{ $lines.Add("NAVBACK FAIL $($_.Exception.Message)") }
         try{ $tabs.SelectedTab=$startupTab; [Windows.Forms.Application]::DoEvents(); $lines.Add("STARTUP OK rows=$($startupGrid.Rows.Count) on=$(@($script:startupRows | Where-Object { $_.Enabled }).Count) info=$($startupInfo.Text.Substring(0,30))"); if($startupGrid.Rows.Count -lt 1){ $lines.Add('STARTUP FAIL empty') }; $tabs.SelectedTab=$homeTab }catch{ $lines.Add("STARTUP FAIL $($_.Exception.Message)") }
         try{ $wb=Get-WifiBasicInfo; $lines.Add("WIFIBASIC OK $(if($wb){"state=$($wb.State) ch=$($wb.Channel) signal=$($wb.Signal) rssi=$($wb.RssiDbm)"}else{'no adapter'})") }catch{ $lines.Add("WIFIBASIC FAIL $($_.Exception.Message)") }
         if($env:PCC_SMOKE_DIALOG_DIR){
@@ -2917,7 +3287,7 @@ if($env:PCC_SMOKE_RESULT){
             $script:dlgTimer.Stop()
         }
         if($env:PCC_SMOKE_WIZARD_SHOT){ try{ Show-SetupWizard $false; $lines.Add("WIZARD OK shot=$(Test-Path -LiteralPath $env:PCC_SMOKE_WIZARD_SHOT)") }catch{ $lines.Add("WIZARD FAIL $($_.Exception.Message)") } }
-        $lines.Add("STATUS $($status.Text)")
+        $lines.Add("STATUS $($script:status.Text)")
         [IO.File]::WriteAllLines($env:PCC_SMOKE_RESULT,$lines)
         $timer.Stop(); $form.Close()
     })

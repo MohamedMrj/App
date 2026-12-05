@@ -26,10 +26,31 @@
 | `Engine\Help.ps1` | Parses `Docs\Handbook.md` into sections and commands; maps tabs to topics |
 | `Engine\Audit-PC.ps1` | Read-only storage audit (full, or `-LocalOnly` for C: only) |
 | `Engine\Cleanup-PC.ps1` | Guarded deletion of one regeneratable dependency folder |
-| `Engine\Install-Tracked.ps1` | Winget install/uninstall with before/after snapshots |
+| `Engine\Install-Tracked.ps1` | Winget install/uninstall/upgrade with before/after snapshots. `-Action upgrade` reads the installed version before and after and writes the outcome (`Get-UpgradeOutcome`) |
+| `Engine\Winget.ps1` | Plain-language winget exit codes; language-independent table parser (`ConvertFrom-WingetTables`: columns from the header row above the dash rule); `Get-WingetUpgrades` (rows with Id, Version, Available, Section Normal/Explicit/Pinned, Unknown, InAll, Selectable, Note); `Get-WingetInstalledVersion` |
+| `Engine\Update-Programs.ps1` | Worker entry for Update selected / Update all: re-reads the update list, refuses ids that left it, runs ids one at a time through Install-Tracked, writes `UpdateResult.json` |
 | `Engine\Optimize-Windows.ps1` | One-time Windows debloat/privacy script (elevated, hidden; output shown in the app) |
 | `Import-History.ps1` | Copies v1.0/1.1 history from `D:\SystemManagement` |
 | `Launcher\Launcher.cs`, `Launcher\Build-Launcher.ps1` | Build `PC Control Center.exe`, a Windows-subsystem launcher with no console window. It starts powershell.exe with CreateNoWindow and reports a failed start with a dialog and a log. Build output, not committed |
+
+## Results you can act on (1.12.0)
+
+```
+engine writes rows + stable ids to the task folder (Upgrades.json, SystemHealth.json, Leftovers.json ...)
+Start-Task(..., showResult, resultActions)          resultActions: param($taskFolder) -> spec or $null
+timer on success -> spec = & resultActions $folder -> Show-ResultViewer title text html verdict tone spec
+                                                    -> Set-ActivityResult (Activity: "Actions for this result...")
+spec = @{ Hint; Columns; Rows=@(@{Id; Values; Checked; Selectable; InAll}); Actions=@(@{Text; Kind; Needs; Run; Close}) }
+   Kind  change (orange) | danger (red) | open (neutral)      Needs  selection | one | all | none
+viewer: page (inert HTML) + DataGridView with a Pick checkbox column + buttons in the bottom bar
+click change -> window closes -> Run(ids): confirmation (exact commands) -> ONE worker task -> engine re-validates
+```
+
+`ResultView.ps1` stays a pure text-to-HTML renderer; actions never read display text. Catalog scripts save rows with `Save-CatalogResult` (Run-Script passes `-ResultFolder`); `$script:resultActionBuilders` in the dashboard maps a catalog id to its builder. Open actions go through `Open-WindowsTool`, a fixed list.
+
+## Navigation history
+
+`$tabs.SelectedIndexChanged` pushes the previous page onto `$script:navHistory` (max 20, no repeats). `Go-Back` (header button, Alt+Left, the mouse back button through the `PCC.BackButtonFilter` message filter) opens the newest reachable entry; `Test-PageReachable` skips advanced pages in simple mode. Tasks remember `OriginTab`, and Activity's **Back to <page>** returns there.
 
 ## Simple and advanced mode
 
@@ -88,3 +109,4 @@ Restore               -> archive vs manifest listing -> Copy-TreeVerified (hash 
 12. A hidden worker console is 120 columns wide, and PowerShell hard-wraps longer lines when stdout is redirected to a file. `New-WorkerScript` widens the buffer to 512 columns. Keep `Out-File -Width 512` in the elevated path for the same reason.
 13. The worker's `Output.txt` and `Errors.txt` are written in the console code page (OEM, for example 850), not ANSI. Read them with `Read-TaskLog` / `Read-TaskErrors` (they use the `OutputCodePage.txt` the worker records), never with `Get-Content`.
 14. Windows PowerShell's `Format-Table` dashes are only as long as the header, and number columns are right-aligned, so a value can start left of its dashes. `Get-ResultColumnBounds` finds the real boundary in the blank gap between dash runs.
+15. PowerShell resolves variables dynamically: an event handler (the task timer, a click) that runs while a modal window is open sees that window's function locals first. A parameter named `$status` in the results window once hid the status-bar label from the timer ("The property 'Text' cannot be found"). The timer and helpers use `$script:status`; do not give dialog functions parameters or locals named after script-level controls (a test checks `$status`).

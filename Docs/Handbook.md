@@ -86,6 +86,8 @@ The **sidebar** on the left opens each page. It shows the everyday pages by defa
 
 The **status bar** at the bottom shows what is happening. While an operation runs, it shows a moving progress bar, the latest step (for example *Copied 500 of 2000 files*), **Show details** (opens Activity) and **Cancel**. When it finishes, it shows *Done* (green), *Failed* (red) or *Cancelled*. If something fails while you are on another page, a message asks whether to show the details: failures are never silent.
 
+**Back.** When you move from one page to another, a **← Back to <page>** button appears next to the page title. It returns you to the page you came from, exactly as you left it (scroll position, filter text and the selected row stay). Press it again to go further back. **Alt+Left** and the back button on your mouse do the same. Back skips pages that are hidden because advanced pages are off. When a tool switches you to Activity, Activity offers **Back to <the page you started it from>**.
+
 Buttons in the accent colour are the main action of a page. Red buttons delete something and always ask first.
 
 **Icons and cards.** Every button has an icon that hints at what it does (refresh, search, folder, trash, password, speed, Wi-Fi). Pages with many tools (Scripts, Wi-Fi, Dev tools, System) show them as **cards**: an icon, a plain name, a one-line explanation and small chips. **Safe** means it only reads, **Changes** means it asks first, **Admin** means Windows asks for permission once, and **Opens Settings** or **Opens folder** means it just opens a Windows page or a folder. A card with a blue outline is the page's main action; hover a card (or Tab to it and press Enter) to run it. On pages that also show a list, the cards are compact (icon and name; hover for the explanation), and red means it deletes or removes something. Cards grey out while another task is running.
@@ -146,7 +148,7 @@ Label the final setup snapshot `Clean PC - Development Setup Complete`. Keep the
 
 ### Software
 
-(Sidebar: **Apps**.) Type part of an app's name in **App name or ID** and click **Search** to see matching Winget packages and their IDs in Activity. Put the exact ID (for example `Git.Git`) in the box, click **Details**, verify publisher and package, then **Install** or **Uninstall**. The install folder is a request to the installer, not a guarantee. Leave it blank normally; clear it before uninstalling. **Install history** opens the before/after records.
+(Sidebar: **Apps**.) Type part of an app's name in **App name or ID** and click **Search** to see matching Winget packages and their IDs in Activity. Put the exact ID (for example `Git.Git`) in the box, click **Details**, verify publisher and package, then **Install** or **Uninstall**. **Update app** updates the app whose ID is in the box to its newest version (it asks first, and says so if there is no update). The install folder is a request to the installer, not a guarantee. Leave it blank normally; clear it before uninstalling. **Install history** opens the before/after records.
 
 **Apps that insist on an install folder.** A few packages (Battle.net is one) will not install without a folder, and winget answers with code 0x8A15005F. The app handles this: if you left *Install folder (optional)* empty and the package asks for one, it creates `C:\Software\Apps\<package id>` and retries once (the confirmation window tells you this first). To choose your own place, type or Browse to a folder before clicking Install; then nothing is retried. If an install fails for any other reason, the Activity page now says in plain words what happened and what to do, with the winget code in hex at the end.
 
@@ -154,7 +156,7 @@ Label the final setup snapshot `Clean PC - Development Setup Complete`. Keep the
 
 **Find leftovers** (Apps page) is a report. It lists folders in Program Files, AppData and ProgramData that no installed program accounts for, with the reason: *High* means an earlier inventory listed a program with that name that is no longer installed; *Medium* means nothing matches, the folder is 5 MB or more and nothing in it changed for 180+ days. The tool never deletes anything. Look inside a folder before you remove it yourself: it may hold saved games, settings or licences. Windows and hardware-vendor folders are never listed.
 
-The current version tracks install/uninstall only, not upgrades or manually executed installers. It does not silently accept agreements. If a package requires interactive input and fails in the dashboard, use the normal terminal or official installer and audit before/after.
+The app tracks installs, uninstalls and updates (each one has a before/after record under **Install history**), not manually executed installers. Installs do not silently accept agreements; an update you confirmed accepts the package agreements of the programs you chose, and the confirmation window shows that exact command. If a package requires interactive input and fails in the dashboard, use the normal terminal or official installer and audit before/after.
 
 ### Cleanup
 **Find duplicate files** first asks which folders to search (your Downloads, Documents, Pictures, Videos, Music and Desktop are ticked; **Add folder...** adds more) and ignores files smaller than 1, 10 or 100 MB. Searching changes nothing. The result lists the biggest groups and the space you could free. Then you choose which copy stays in every group: the oldest, the newest, the one with the shortest path, or the one inside a folder you pick (the oldest if a group has none there). If you confirm, the extra copies go to the **Recycle Bin** (you can restore them). Each file is compared again just before it is moved; anything that changed is left alone. System folders are never scanned.
@@ -220,7 +222,7 @@ Every script runs in the background like any other task: the output appears in A
 | Optimize | Optimization advisor (read-only: lists what is worth doing and which button does it), Power plan: Balanced, Power plan: High performance, Analyze drive C:, Re-TRIM SSD (A), Clear Delivery Optimization cache (A), Remove old crash dumps (A, only MEMORY.DMP and Minidump\*.dmp), Memory and page file status |
 | Everyday fixes | Flush DNS cache, Restart Explorer, Rebuild icon and thumbnail cache, Reset Microsoft Store cache, Update virus definitions + quick scan |
 | Health reports | Disk health and wear, Battery report, Energy and sleep diagnostics (`A`), Crash and blue-screen history, Errors from the last 7 days, Windows activation status |
-| Inventory and analysis | Full system information, Top processes, Startup programs, Non-Microsoft scheduled tasks, Automatic services that are stopped, Drivers, Listening ports and their programs, Hosts file and proxy check, Programs with updates (winget; lists only), Export installed programs to CSV |
+| Inventory and analysis | Full system information, Top processes, Startup programs, Non-Microsoft scheduled tasks, Automatic services that are stopped, Drivers, Listening ports and their programs, Hosts file and proxy check, Programs with updates (winget; tick programs in the result to update them), Export installed programs to CSV |
 | Network fixes | Renew IP address, Restart Wi-Fi adapter, Reset network stack, Wi-Fi history report (also on the Wi-Fi page), plus Flush DNS from Everyday fixes |
 
 What the list deliberately does not contain: anything that turns off Defender or the firewall, edits the registry, clears the Windows Update folder or stops services. A test fails if such commands appear in the catalog. Run **Create restore point** before the repair buttons marked `!` if you want a safety net. SFC and DISM can take 5 to 20 minutes; the console stays open until they finish.
@@ -296,6 +298,27 @@ Before **Remove local copy**, close VS Code, terminals, dev servers and Unity fo
 
 Every result (a search, package details, a health check, a Wi-Fi test, a script run, an install) opens as a **friendly page**: a coloured verdict on top, tables, cards with the facts, orange warnings, red blockers and OK / Warning / Failed chips. Details that a tool prints on indented lines under a fact stay with that fact: in *Full system information*, for example, the processors and hotfixes appear as a list and each network card with its connection name and IP addresses, all inside the same card. The same page appears on **Activity** when a run finishes; while it runs you see the live text log (the latest 220 lines). The page always uses the whole output. **Show text output** (or **Show raw text output** on the page) gives the plain text back, and **Copy text** copies it.
 
+**Acting on a result.** Some results let you act on them straight away, with buttons at the bottom of the results window:
+
+| Result | What you can do |
+|---|---|
+| Programs with updates (Scripts) | Tick programs in the list, then **Update selected**, or **Update all**. **Open Apps page** |
+| Health check (System) | Buttons for what needs a look: **Open Windows Update**, **Open Windows Security**, **Scan disk C:...** (asks first), **Open Startup page** |
+| Find leftovers (Apps) | Select a folder, then **Open folder** or **Copy path**. Nothing is ever deleted from here |
+| Startup programs (Scripts) | **Open Startup page** (turn programs off or on there), **Windows startup settings** |
+| Automatic services that are stopped, Non-Microsoft scheduled tasks, Drivers | **Open Services**, **Open Task Scheduler**, **Open Device Manager**: they only open the Windows tool |
+| Disk health, Crash history, Errors from the last 7 days | **Open Reliability Monitor**, **Open Event Viewer** |
+
+Orange buttons change something. They close the window, show exactly what will run and ask you first. Grey buttons only open something. A list with tick boxes works with the mouse or the keyboard (arrow keys and Space). The counter shows how many rows are ticked, and a button that needs a selection stays grey until you tick something. Change buttons are also grey while another task runs. After you close the window, **Actions for this result...** on the Activity page opens it again.
+
+**Updating programs.** *Programs with updates* ticks the ordinary updates for you. Some rows are not ticked and are skipped by **Update all**, with a note that says why: programs whose installed version winget cannot read (*Unknown*, for example Battle.net) and launchers that update themselves (Steam, Battle.net, Epic and similar), which normally update when you open them; programs that winget wants chosen on their own; and pinned programs, which you chose to keep at their version (these cannot be ticked at all). When you click Update, the app:
+
+1. reads the update list again and skips any program that no longer has an update (nothing runs for it);
+2. updates the programs **one at a time** with `winget upgrade --id <ID> --exact --source winget --accept-package-agreements --accept-source-agreements` (never "update everything" in one go), so one failure cannot hide the others;
+3. reads each program's installed version back and shows a summary: Program, Before, After and Result. *Succeeded* means the new version is installed. *Unchanged* means winget finished but the version did not move. *Restart needed* means Windows must restart to finish. *Unverified* means the version cannot be read. *Failed* comes with the reason in plain words (for example "the program is running: close it and try again"). *Refused* means nothing was run.
+
+An installer may open its own window or a Windows permission prompt (UAC). Close the program you are updating first if you can. Every update is recorded under **Install history**, like installs.
+
 The app removes old logs and reports by itself, when it starts and after every task. It keeps the **newest 10 of each kind** (task logs, install records, clean-up runs, path backups, each script's reports and run history, storage checks). Storage checks also keep your very first check (the baseline for comparisons) and any you gave a name. Settings, caches, the project index and archives are never touched.
 
 ### System and Activity
@@ -303,7 +326,7 @@ The app removes old logs and reports by itself, when it starts and after every t
 
 System provides Windows shortcuts: **Installed apps**, **Storage settings**, **Windows Update**, **Startup apps**. **Preview optimization** and **Apply optimization** run with administrator rights (one Windows prompt) and show their result in a results window. Do not reapply optimization routinely; it was already performed. Review output and keep restore-point safeguards. **Optimization logs** opens `%LOCALAPPDATA%\WindowsOptimization`. **Portable apps folder** opens C:\Software\Portable (it pointed at D: in v1.2.0). **Original baseline inventory** opens imported records; **Dashboard files** opens the installed source folder.
 
-Activity displays worker output; **Open task logs** opens the raw records, and **Back to overview** returns to the main screen. **Cancel operation** stops the running task and every program it started, after confirmation; the result is reported as *CANCELLED*, never as success. A cancelled audit stays *Incomplete* and is never used as a baseline. Cancelling an archive leaves C: untouched. If a job fails, read its real error and check the recorded result. Never assume a missing exit code means success. Automated tests cover the worker's success/failure/cancel handling (see TESTING.md); other buttons are not all independently runtime-tested.
+Activity displays worker output; **Open task logs** opens the raw records, and **Back to <page>** returns to the page you started the task from (Home if you started it from Activity). **Actions for this result...** reopens the buttons of the last result, when it has any. **Cancel operation** stops the running task and every program it started, after confirmation; the result is reported as *CANCELLED*, never as success. A cancelled audit stays *Incomplete* and is never used as a baseline. Cancelling an archive leaves C: untouched. If a job fails, read its real error and check the recorded result. Never assume a missing exit code means success. Automated tests cover the worker's success/failure/cancel handling (see TESTING.md); other buttons are not all independently runtime-tested.
 
 ### Help
 
@@ -367,7 +390,7 @@ winget upgrade
 winget upgrade --id VideoLAN.VLC --exact --source winget
 ```
 
-The first command lists updates; the second updates the example application. Do not blindly upgrade every app, runtime or SDK if existing projects rely on older versions. Take audits around significant upgrades.
+The first command lists updates; the second updates the example application. In PC Control Center, run **Scripts → Programs with updates**, tick the programs and click **Update selected**: it does the same per program, with a confirmation, a record and a version check afterwards. Do not blindly upgrade every app, runtime or SDK if existing projects rely on older versions. Take audits around significant upgrades.
 
 ### Uninstall
 

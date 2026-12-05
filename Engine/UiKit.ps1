@@ -627,7 +627,7 @@ $script:BtnPaint = { param($s,$e)
         if ($role -eq 'navactive') {
             $bar = New-RoundedPath (New-Object Drawing.RectangleF(3, ($s.Height * 0.25), 3.5, ($s.Height * 0.5))) 1.75
             $br = New-Object Drawing.SolidBrush $script:T.SidebarAccent; $g.FillPath($br, $bar); $br.Dispose(); $bar.Dispose()
-        } elseif ($role -ne 'primary' -and $role -ne 'danger' -and $role -ne 'nav') {
+        } elseif ($role -ne 'primary' -and $role -ne 'danger' -and $role -ne 'change' -and $role -ne 'nav') {
             $p = New-RoundedPath (New-Object Drawing.RectangleF(0.5, 0.5, ($s.Width - 2), ($s.Height - 2))) $script:BtnRadius
             $pen = New-Object Drawing.Pen $script:T.Border; $g.DrawPath($pen, $p); $pen.Dispose(); $p.Dispose()
         }
@@ -646,6 +646,7 @@ function Set-ButtonRole($b,[string]$Role) {
     switch ($Role) {
         'primary' { $b.BackColor = $T.Accent; $b.ForeColor = $T.AccentInk; $b.FlatAppearance.MouseOverBackColor = [Windows.Forms.ControlPaint]::Light($T.Accent, 0.15); $b.FlatAppearance.MouseDownBackColor = [Windows.Forms.ControlPaint]::Dark($T.Accent, 0.1); $b.Font = New-Object Drawing.Font('Segoe UI Semibold', 10) }
         'danger'  { $b.BackColor = $T.Bad; $b.ForeColor = (RGB 255 255 255); $b.FlatAppearance.MouseOverBackColor = [Windows.Forms.ControlPaint]::Light($T.Bad, 0.15); $b.FlatAppearance.MouseDownBackColor = [Windows.Forms.ControlPaint]::Dark($T.Bad, 0.1) }
+        'change'  { $b.BackColor = $T.Warn; $b.ForeColor = (RGB 255 255 255); $b.FlatAppearance.MouseOverBackColor = [Windows.Forms.ControlPaint]::Light($T.Warn, 0.15); $b.FlatAppearance.MouseDownBackColor = [Windows.Forms.ControlPaint]::Dark($T.Warn, 0.1); $b.Font = New-Object Drawing.Font('Segoe UI Semibold', 10) }
         'nav'     { $b.BackColor = $T.Sidebar; $b.ForeColor = $T.SidebarInk; $b.FlatAppearance.MouseOverBackColor = $T.SidebarActive; $b.FlatAppearance.MouseDownBackColor = $T.SidebarActive }
         'navactive' { $b.BackColor = $T.SidebarActive; $b.ForeColor = (RGB 255 255 255); $b.FlatAppearance.MouseOverBackColor = $T.SidebarActive; $b.FlatAppearance.MouseDownBackColor = $T.SidebarActive }
         'tile'    { $b.BackColor = $T.Surface; $b.ForeColor = $T.Ink; $b.FlatAppearance.MouseOverBackColor = $T.AccentSoft; $b.FlatAppearance.MouseDownBackColor = $T.AccentSoft; $b.Font = New-Object Drawing.Font('Segoe UI Semibold', 10.5) }
