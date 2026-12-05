@@ -1564,7 +1564,7 @@ function Refresh-Apps {
 function Package-Search {
     $q=$package.Text.Trim()
     if($q -notmatch '^[\w .+-]{2,60}$'){ throw 'Type part of an app name (2 to 60 letters or numbers), for example: firefox' }
-    Start-Task "Search apps: $q" ('& winget.exe search '+(Quote-PS $q)+' --source winget --disable-interactivity; if($LASTEXITCODE -ne 0){throw "No result or search failed (winget exit code $LASTEXITCODE)."}') $null '' $false $true
+    Start-Task "Search apps: $q" ('. '+(Quote-PS (Join-Path $engine 'Winget.ps1'))+'; & winget.exe search '+(Quote-PS $q)+' --source winget --disable-interactivity; if($LASTEXITCODE -ne 0){throw (Get-WingetFailText $LASTEXITCODE "Search")}') $null '' $false $true
 }
 function Refresh-Cleanup {
     $latest=Get-CompletedAudits | Select-Object -First 1
@@ -2162,7 +2162,7 @@ function Get-PackageId {
 }
 function Package-Details {
     $id=Get-PackageId
-    Start-Task "Package details: $id" ('& winget.exe show --id '+(Quote-PS $id)+' --exact --source winget --disable-interactivity; if($LASTEXITCODE -ne 0){throw "Winget show failed: $LASTEXITCODE"}') $null '' $false $true
+    Start-Task "Package details: $id" ('. '+(Quote-PS (Join-Path $engine 'Winget.ps1'))+'; & winget.exe show --id '+(Quote-PS $id)+' --exact --source winget --disable-interactivity; if($LASTEXITCODE -ne 0){throw (Get-WingetFailText $LASTEXITCODE "Package details")}') $null '' $false $true
 }
 # Uninstall the program selected in the "Installed on this PC" list (no need to know its winget ID).
 $script:uninstallSource='id'
@@ -2186,9 +2186,11 @@ function Package-Action([string]$action) {
     if($loc -and ($loc -notmatch '^[A-Za-z]:\\' -or -not (Test-Path -LiteralPath $loc -PathType Container))){throw 'Choose an existing folder on a local drive.'}
     $depWarn=''
     if($action -eq 'uninstall'){ $depWarn=Get-UninstallDependencyWarning $id }
-    if(-not (Ask "${action} package ${id}?`r`n`r`n${depWarn}The operation will be tracked. Installer agreements and UAC prompts may require your attention. Uninstalling may leave user data behind.")){return}
+    $autoRoot=Join-Path (Split-Path -Parent (Get-PccSettings).DevRoot) 'Software\Apps'
+    $locNote=$(if($action -eq 'install' -and -not $loc){"Some apps (for example Battle.net) insist on an install folder. If this one does, it is installed to $autoRoot\<package name> instead of failing; choose your own folder in 'Install folder (optional)' to override.`r`n`r`n"}else{''})
+    if(-not (Ask "${action} package ${id}?`r`n`r`n${depWarn}${locNote}The operation will be tracked. Installer agreements and UAC prompts may require your attention. Uninstalling may leave user data behind.")){return}
     $cmd='& '+(Quote-PS (Join-Path $engine 'Install-Tracked.ps1'))+' -Id '+(Quote-PS $id)+' -Action '+(Quote-PS $action)+' -Apply -DashboardConfirmed'
-    if($loc){$cmd+=' -Location '+(Quote-PS $loc)}
+    if($loc){$cmd+=' -Location '+(Quote-PS $loc)}elseif($action -eq 'install'){$cmd+=' -AutoLocationRoot '+(Quote-PS $autoRoot)}
     Start-Task "$action $id" $cmd $null '' $false $true
 }
 function Selected-Candidate {

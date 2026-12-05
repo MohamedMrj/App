@@ -1,4 +1,4 @@
-# Background worker helpers (Windows PowerShell 5.1). Dot-sourced by the
+﻿# Background worker helpers (Windows PowerShell 5.1). Dot-sourced by the
 # dashboard and the tests. Extracted unchanged in behaviour from v1.2.0:
 #  - progress/information streams are suppressed or merged, so stderr does
 #    not fill with CLIXML progress records (fixed bug #2);
@@ -53,6 +53,27 @@ function Read-TaskLog([string]$path,[int]$Tail=220) {
 # Never discard non-routine or unparseable stderr. Raw logs remain unchanged.
 # Returns '' only when stderr is empty or consists solely of progress /
 # information CLIXML records.
+# Turn PowerShell CLIXML (what a worker writes to stderr) into readable lines.
+function ConvertFrom-ClixmlText([string]$Raw) {
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return '' }
+    if ($Raw -notmatch '^\s*#< CLIXML') { return $Raw }
+    $xmlText = $Raw -replace '^\s*#< CLIXML\s*', ''
+    try {
+        $doc = New-Object System.Xml.XmlDocument; $doc.XmlResolver = $null; $doc.LoadXml($xmlText)
+        if ($doc.DocumentType -or $doc.DocumentElement.LocalName -ne 'Objs') { return $Raw }
+        $lines = foreach ($n in $doc.DocumentElement.ChildNodes) {
+            if ($n.NodeType -ne [System.Xml.XmlNodeType]::Element -or $n.LocalName -ne 'S') { continue }
+            $kind = $n.GetAttribute('S')
+            if ($kind -in 'progress', 'information') { continue }
+            $text = [regex]::Replace($n.InnerText, '_x([0-9A-Fa-f]{4})_', { param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 16) }).Trim()
+            if (-not $text) { continue }
+            $label = switch ($kind) { 'warning' { 'Warning: ' } 'Error' { 'Error: ' } 'verbose' { '' } default { '' } }
+            $label + $text
+        }
+        (@($lines) -join "`r`n")
+    } catch { $Raw }
+}
+
 function Read-TaskErrors([string]$path) {
     if (-not $path -or -not (Test-Path -LiteralPath $path)) { return '' }
     try {
@@ -68,6 +89,7 @@ function Read-TaskErrors([string]$path) {
                 $records = @($doc.DocumentElement.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element })
                 $other = @($records | Where-Object { $_.GetAttribute('S') -notin @('progress','information') })
                 if ($records.Count -gt 0 -and $other.Count -eq 0) { return '' }
+                return (ConvertFrom-ClixmlText $raw)
             } catch { }
         }
         return $raw
