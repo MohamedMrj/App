@@ -43,6 +43,46 @@ Describe 'Background worker' {
     }
 }
 
+Describe 'Worker output text (1.11.1)' {
+    It 'keeps long lines whole (the hidden console would hard-wrap them at 120 columns)' {
+        $r = Invoke-TestWorker 'Write-Host ("A" * 300); Write-Host "end"'
+        $lines = @($r.Output -split "`r`n")
+        $lines[0].Length | Should Be 300
+        $lines[1] | Should Be 'end'
+    }
+    It 'decodes non-ASCII output in the code page the worker wrote it in' {
+        $s = '31' + [char]0xA0 + '862 MB ' + [char]0xE5 + [char]0xE4 + [char]0xF6 + [char]0xC5
+        $r = Invoke-TestWorker 'Write-Host (''31'' + [char]0xA0 + ''862 MB '' + [char]0xE5 + [char]0xE4 + [char]0xF6 + [char]0xC5)'
+        $r.Output | Should BeExactly $s
+        Test-Path (Join-Path $r.W.Folder 'OutputCodePage.txt') | Should Be $true
+    }
+    It 'returns every line with -Tail 0 and the last 220 lines by default' {
+        $r = Invoke-TestWorker '1..500 | ForEach-Object { Write-Host ("line " + $_) }'
+        @($r.Output -split "`r`n").Count | Should Be 220
+        $all = @((Read-TaskLog $r.W.Output 0) -split "`r`n")
+        $all.Count | Should Be 500
+        $all[0] | Should Be 'line 1'
+        $all[499] | Should Be 'line 500'
+    }
+    It 'falls back to the OEM code page for older task folders, honours a byte-order mark, and decodes errors the same way' {
+        $dir = Join-Path $TestDrive 'oldtask'; New-Item -ItemType Directory $dir | Out-Null
+        $oem = [Text.Encoding]::GetEncoding([int](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').OEMCP)
+        $s = 'Total: 31' + [char]0xA0 + '862 MB ' + [char]0xE5
+        [IO.File]::WriteAllBytes((Join-Path $dir 'Output.txt'), $oem.GetBytes($s + "`r`n"))
+        Read-TaskLog (Join-Path $dir 'Output.txt') 0 | Should BeExactly $s
+        [IO.File]::WriteAllBytes((Join-Path $dir 'Errors.txt'), $oem.GetBytes($s))
+        Read-TaskErrors (Join-Path $dir 'Errors.txt') | Should BeExactly $s
+        $u = Join-Path $dir 'u.txt'; [IO.File]::WriteAllText($u, $s, (New-Object Text.UTF8Encoding $true))
+        Read-TaskLog $u 0 | Should BeExactly $s
+        Read-TaskLog (Join-Path $dir 'missing.txt') | Should Be ''
+        [IO.File]::WriteAllText((Join-Path $dir 'empty.txt'), ''); Read-TaskLog (Join-Path $dir 'empty.txt') 0 | Should Be ''
+    }
+    It 'the dashboard reads the whole output for the result page when a run ends' {
+        $d = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'Dashboard.ps1') -Raw
+        $d | Should Match '\$message=Read-TaskLog \$t\.Output 0;'
+    }
+}
+
 Describe 'Worker outcome rules' {
     $m = Join-Path $TestDrive 'marker.txt'
     It 'treats a missing marker as unverified, never success' { (Get-WorkerOutcome 0 (Join-Path $TestDrive 'none.txt')).Outcome | Should Be 'Unverified' }

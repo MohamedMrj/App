@@ -11,10 +11,16 @@ function ConvertTo-PSLiteral([string]$s) { "'" + $s.Replace("'","''") + "'" }
 # $CompletionPath. The token __TASK_FOLDER__ in $Command is replaced with the
 # quoted task folder so engines can store structured results there.
 function New-WorkerScript([string]$Command,[string]$CompletionPath,[string]$TaskFolder) {
+    # The worker's hidden console is 120 columns wide, and PowerShell hard-wraps every longer line it
+    # writes to the redirected Output.txt (tables then break apart). A 512-column buffer keeps lines
+    # whole; default formatting stays compact (measured). The code page Output.txt is written in is
+    # recorded so the dashboard can decode it (see Get-TaskOutputEncoding).
     $prefix = @'
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $workerCode = 1
+try { $pccRaw = $Host.UI.RawUI; if ($pccRaw.BufferSize.Width -lt 512) { $pccRaw.BufferSize = New-Object System.Management.Automation.Host.Size(512, $pccRaw.BufferSize.Height) } } catch { }
+try { [IO.File]::WriteAllText(__CODEPAGE_PATH__, [string][Console]::OutputEncoding.CodePage) } catch { }
 try {
     & {
 '@
@@ -30,6 +36,7 @@ try {
 exit $workerCode
 '@
     $suffix = $suffix.Replace('__COMPLETION_PATH__', (ConvertTo-PSLiteral $CompletionPath))
+    $prefix = $prefix.Replace('__CODEPAGE_PATH__', (ConvertTo-PSLiteral (Join-Path (Split-Path -Parent $CompletionPath) 'OutputCodePage.txt')))
     if ($TaskFolder) { $Command = $Command.Replace('__TASK_FOLDER__', (ConvertTo-PSLiteral $TaskFolder)) }
     $prefix + "`r`n" + $Command + "`r`n" + $suffix
 }
@@ -46,8 +53,48 @@ function Start-WorkerProcess([string]$Command,[string]$Folder) {
     [pscustomobject]@{ Process=$proc; Output=$out; Error=$err; Folder=$Folder; Completion=$completion }
 }
 
+# Output.txt and Errors.txt are written in the worker console's code page (the OEM code page, for
+# example 850 on a Swedish or UK English PC). Get-Content reads them as ANSI, which turns the
+# non-breaking space in "31 862 MB" into a y with diaeresis and garbles Swedish letters.
+# The worker records its code page next to the output; older task folders fall back to the OEM code page.
+function Get-TaskOutputEncoding([string]$path) {
+    $cp = 0
+    try {
+        $f = Join-Path (Split-Path -Parent $path) 'OutputCodePage.txt'
+        if (Test-Path -LiteralPath $f) { [void][int]::TryParse(([IO.File]::ReadAllText($f)).Trim(), [ref]$cp) }
+    } catch { }
+    if ($cp -le 0) { try { $cp = [int](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage' -Name OEMCP -ErrorAction Stop).OEMCP } catch { } }
+    try { if ($cp -gt 0) { return [Text.Encoding]::GetEncoding($cp) } } catch { }
+    [Text.Encoding]::Default
+}
+
+# Read a task text file while the worker may still be writing it. At most the last $MaxBytes are read
+# (the first, possibly partial, line is then dropped). A byte-order mark wins over the recorded code page.
+function Read-TaskText([string]$path, [long]$MaxBytes = 8MB) {
+    if (-not $path -or -not (Test-Path -LiteralPath $path)) { return '' }
+    $fs = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try {
+        $cut = $false
+        if ($fs.Length -gt $MaxBytes) { [void]$fs.Seek(-$MaxBytes, [IO.SeekOrigin]::End); $cut = $true }
+        $sr = New-Object IO.StreamReader($fs, (Get-TaskOutputEncoding $path), $true)
+        $text = $sr.ReadToEnd()
+    } finally { $fs.Dispose() }
+    if ($cut) { $nl = $text.IndexOf("`n"); if ($nl -ge 0) { $text = $text.Substring($nl + 1) } }
+    $text
+}
+
+# The task's output as text: the last $Tail lines (live view), or every line with -Tail 0 (final result).
 function Read-TaskLog([string]$path,[int]$Tail=220) {
-    if ($path -and (Test-Path -LiteralPath $path)) { try { (Get-Content -LiteralPath $path -Tail $Tail -ErrorAction Stop) -join "`r`n" } catch { '' } } else { '' }
+    try {
+        $text = Read-TaskText $path $(if ($Tail -gt 0) { 1MB } else { 8MB })
+        if (-not $text) { return '' }
+        $lines = [string[]]($text -split "`r?`n")
+        $count = $lines.Length
+        if ($count -and $lines[$count - 1] -eq '') { $count-- }
+        $start = $(if ($Tail -gt 0 -and $count -gt $Tail) { $count - $Tail } else { 0 })
+        if ($count -le $start) { return '' }
+        [string]::Join("`r`n", $lines, $start, $count - $start)
+    } catch { '' }
 }
 
 # Never discard non-routine or unparseable stderr. Raw logs remain unchanged.
@@ -77,7 +124,7 @@ function ConvertFrom-ClixmlText([string]$Raw) {
 function Read-TaskErrors([string]$path) {
     if (-not $path -or -not (Test-Path -LiteralPath $path)) { return '' }
     try {
-        $raw = Get-Content -LiteralPath $path -Raw -ErrorAction Stop
+        $raw = Read-TaskText $path
         if ([string]::IsNullOrWhiteSpace($raw)) { return '' }
         if ($raw -match '^#< CLIXML\s*') {
             $xmlText = $raw -replace '^#< CLIXML\s*',''

@@ -1997,7 +1997,8 @@ function Start-ElevatedTask([string]$label,[string]$innerCommand){
     if($null -ne $script:task){ throw 'Another operation is already running.' }
     $dir=New-RunFolder (Join-Path $root 'Logs\Dashboard') 'Task'
     $out=Join-Path $dir 'Output.txt'; $mk=Join-Path $dir 'ElevatedResult.txt'
-    $command='$ErrorActionPreference=''Stop''; try { '+$innerCommand+' *>&1 | Out-File -LiteralPath '+(Quote-PS $out)+' -Encoding UTF8 -Width 200; Set-Content -LiteralPath '+(Quote-PS $mk)+' -Value OK } catch { ($_ | Out-String) | Out-File -LiteralPath '+(Quote-PS $out)+' -Append -Encoding UTF8; Set-Content -LiteralPath '+(Quote-PS $mk)+' -Value FAIL }'
+    # -Width 512: like the background worker, so long lines and tables are not cut into pieces (see Engine\Worker.ps1).
+    $command='$ErrorActionPreference=''Stop''; try { '+$innerCommand+' *>&1 | Out-File -LiteralPath '+(Quote-PS $out)+' -Encoding UTF8 -Width 512; Set-Content -LiteralPath '+(Quote-PS $mk)+' -Value OK } catch { ($_ | Out-String -Width 512) | Out-File -LiteralPath '+(Quote-PS $out)+' -Append -Encoding UTF8 -Width 512; Set-Content -LiteralPath '+(Quote-PS $mk)+' -Value FAIL }'
     $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     try{ $proc=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-EncodedCommand',$encoded) -Verb RunAs -PassThru }
     catch{ Alert 'Windows did not grant administrator rights, so nothing was run.'; return $false }
@@ -2786,8 +2787,9 @@ $timer.Add_Tick({
                 $result=switch($outcome.Outcome){'Succeeded'{'SUCCEEDED (the administrator run finished without errors).'}'Failed'{'FAILED. Review the output above.'}default{'The administrator run ended without a result marker (it may have been closed). Review the output above before retrying.'}}
             }else{
                 try { $t.Process.WaitForExit(); $code=$t.Process.ExitCode } catch { }
-                # Read final output after the child has exited, not just the last timer tick.
-                $message=Read-TaskLog $t.Output; $errors=Read-TaskErrors $t.Error
+                # Read final output after the child has exited, not just the last timer tick. All of it (-Tail 0):
+                # the live view shows the last 220 lines, but a result page needs the table headers at the top.
+                $message=Read-TaskLog $t.Output 0; $errors=Read-TaskErrors $t.Error
                 if($errors){$message+="`r`n`r`n--- STDERR (review) ---`r`n$errors"}
                 $activity.Text=$message
                 $outcome=Get-WorkerOutcome $code $t.Completion ([bool]$t.Cancelled)

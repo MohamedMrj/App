@@ -146,4 +146,117 @@ Describe 'Friendly result pages (Engine\ResultView.ps1)' {
     It 'is ASCII only so Windows PowerShell 5.1 reads it correctly' {
         $b = [IO.File]::ReadAllBytes("$engine\ResultView.ps1"); @($b | Where-Object { $_ -gt 127 }).Count | Should Be 0
     }
+
+    # 1.11.1: systeminfo (Scripts, Full system information) showed a table for the first 15 lines and plain
+    # text for the rest. Anonymised copy of a real run; NBSP is the thousands separator systeminfo prints.
+    $nb = [string][char]0xA0
+    $sysinfo = @'
+== Full system information (ReadOnly) ==
+Command: systeminfo
+
+Host Name:                     TEST-PC
+OS Name:                       Microsoft Windows 11 Home
+Processor(s):                  1 Processor(s) Installed.
+                               [01]: AMD64 Family 26 Model 68 Stepping 0 AuthenticAMD ~4700 Mhz
+BIOS Version:                  American Megatrends International, LLC. 4.43, 2026-06-24
+Total Physical Memory:         31_862 MB
+Virtual Memory: Max Size:      36_982 MB
+Hotfix(s):                     2 Hotfix(s) Installed.
+                               [01]: KB5137006
+                               [02]: KB5121794
+Network Card(s):               2 NIC(s) Installed.
+                               [01]: Realtek Gaming 2.5GbE Family Controller
+                                     Connection Name: Ethernet
+                                     Status:          Media disconnected
+                               [02]: Intel(R) Wi-Fi 6E AX210 160MHz
+                                     Connection Name: WiFi
+                                     DHCP Enabled:    Yes
+                                     IP address(es)
+                                     [01]: 192.168.1.20
+                                     [02]: fe80::1
+Virtualization-based security: Status: Running
+                               Available Security Properties:
+                                     Base Virtualization Support
+                                     Secure Boot
+                               App Control for Business policy: Enforced
+                               Security Features Enabled:
+Hyper-V Requirements:          A hypervisor has been detected. Features required for Hyper-V will not be displayed.
+
+Finished: Full system information
+'@ -replace '_', $nb
+    It 'keeps all of systeminfo in one card, with indented lines nested under their label' {
+        $b = @(ConvertTo-ResultBlocks $sysinfo)
+        (@($b | ForEach-Object { $_.Type }) -join ',') | Should Be 'Heading,Meta,KeyValue,Footnote'
+        $pairs = @($b[2].Pairs)
+        $pairs.Count | Should Be 10
+        $byKey = @{}; foreach ($p in $pairs) { $byKey[$p.Key] = $p }
+        $byKey['Virtual Memory: Max Size'].Value | Should BeExactly "36${nb}982 MB"
+        $byKey['Processor(s)'].Children.Count | Should Be 1
+        $byKey['Processor(s)'].Children[0].Text | Should Match '^\[01\]: AMD64'
+        $byKey['Hotfix(s)'].Children.Count | Should Be 2
+        $nic = $byKey['Network Card(s)'].Children
+        $nic.Count | Should Be 2
+        $nic[0].Children.Count | Should Be 2
+        $nic[1].Children.Count | Should Be 3
+        $nic[1].Children[2].Text | Should Be 'IP address(es)'
+        $nic[1].Children[2].Children.Count | Should Be 2
+        $vbs = $byKey['Virtualization-based security']
+        $vbs.Value | Should Be 'Status: Running'
+        $vbs.Children.Count | Should Be 3
+        $vbs.Children[0].Children.Count | Should Be 2
+    }
+    It 'renders the nested systeminfo details as lists and small tables, never as loose text' {
+        $h = ConvertTo-ResultHtml 'Full system information' $sysinfo
+        $h | Should Match '<ul class="sub"><li>KB5137006</li><li>KB5121794</li></ul>'
+        $h | Should Match '<td class="k">Connection Name</td><td>Ethernet</td>'
+        $h | Should Match '192\.168\.1\.20<br>fe80::1'
+        $h | Should Match '<td class="k">Security Features Enabled</td><td><span class="none">-</span>'
+        $h | Should Not Match '<p>[^<]*(KB5|Realtek|Hyper-V)'
+        # The script's own "== Full system information (ReadOnly) ==" repeats the title and is left out.
+        $h | Should Not Match '<h2>Full system information'
+        (ConvertTo-ResultHtml 'Other title' $sysinfo) | Should Match '<h2>Full system information \(ReadOnly\)</h2>'
+    }
+    It 'ends a paragraph where a label list, table or status list starts' {
+        (@(ConvertTo-ResultBlocks "Some plain sentence`r`nAnother line`r`nName: x`r`nSize: 2" | ForEach-Object { $_.Type }) -join ',') | Should Be 'Para,KeyValue'
+        (@(ConvertTo-ResultBlocks "Intro line`r`nName   Size`r`n----   ----`r`na      1" | ForEach-Object { $_.Type }) -join ',') | Should Be 'Para,Table'
+        (@(ConvertTo-ResultBlocks "Intro line`r`n[OK] fine`r`n[TIP] do this" | ForEach-Object { $_.Type }) -join ',') | Should Be 'Para,Checks'
+    }
+    It 'splits right-aligned number columns correctly (values wider than their header)' {
+        $mem = "Name     MemoryMB    Id`r`n----     --------    --`r`ndwm           702  1904`r`nbrave         668 10260"
+        $t = @(ConvertTo-ResultBlocks $mem)[0]
+        ($t.Headers -join '|') | Should Be 'Name|MemoryMB|Id'
+        ($t.Rows[0] -join '|') | Should Be 'dwm|702|1904'
+        ($t.Rows[1] -join '|') | Should Be 'brave|668|10260'
+        $real = (@([pscustomobject]@{ Name = 'a'; Count = 5; Note = 'x' }, [pscustomobject]@{ Name = 'b'; Count = 1234567; Note = 'y z' }) | Format-Table -AutoSize | Out-String -Width 200)
+        $t = @(ConvertTo-ResultBlocks $real)[0]
+        ($t.Rows[0] -join '|') | Should Be 'a|5|x'
+        ($t.Rows[1] -join '|') | Should Be 'b|1234567|y z'
+    }
+    It 'shows [OK] / [TIP] / [Warning] status lines with coloured chips' {
+        $b = @(ConvertTo-ResultBlocks "[OK ] Power plan: Balanced`r`n[TIP] Restart soon`r`n[Attention] Disk: x - y`r`n12:00:01  [High] 10 MB  C:\x  (reason)")
+        $b.Count | Should Be 1; $b[0].Type | Should Be 'Checks'
+        (@($b[0].Items | ForEach-Object { $_.Tag }) -join ',') | Should Be 'OK,TIP,Attention,High'
+        $h = ConvertTo-ResultHtml 'T' "[OK ] Power plan: Balanced`r`n[TIP] Restart soon`r`n[Attention] Disk: x - y"
+        $h | Should Match 'chip good">OK'; $h | Should Match 'chip warn">TIP'; $h | Should Match 'chip bad">Attention'
+        $h | Should Match '<b>Power plan:</b> Balanced'
+    }
+    It 'keeps winget''s summary line out of the table' {
+        $b = @(ConvertTo-ResultBlocks "Name       Id          Version`r`n------------------------------------`r`nGit        Git.Git     2.0`r`n1 upgrades available.")
+        (@($b | ForEach-Object { $_.Type }) -join ',') | Should Be 'Table,Para'
+        $b[0].Rows.Count | Should Be 1
+    }
+    It 'accepts labels with non-English letters (Swedish systeminfo) and dot leaders' {
+        $a = [char]0xE4
+        $b = @(ConvertTo-ResultBlocks ("V${a}rdnamn:              TEST-PC`r`nOS-namn:               Windows`r`nTotalt fysiskt minne:  31${nb}862 MB"))
+        $b[0].Type | Should Be 'KeyValue'
+        $b[0].Pairs[0].Key | Should BeExactly "V${a}rdnamn"
+        $b[0].Pairs.Count | Should Be 3
+        $d = @(ConvertTo-ResultBlocks "   Host Name . . . . . . . . . . : TEST-PC`r`n   Node Type . . . . . . . . . . : Hybrid")
+        ($d[0].Pairs[0].Key + '|' + $d[0].Pairs[0].Value) | Should Be 'Host Name|TEST-PC'
+    }
+    It 'encodes nested values too' {
+        $h = ConvertTo-ResultHtml 'T' "Key:   x`r`nOther: y`r`n       [01]: <script>alert(1)</script>`r`n       Sub: <img src=x onerror=alert(2)>"
+        $h | Should Not Match '<script>alert'; $h | Should Not Match '<img src=x'
+        $h | Should Match '&lt;script&gt;'
+    }
 }

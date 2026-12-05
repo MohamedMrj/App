@@ -85,3 +85,6 @@ Restore               -> archive vs manifest listing -> Copy-TreeVerified (hash 
 9. Under StrictMode, `$hashtable.MissingKey` throws: read optional fields with `Opt`.
 10. `Sort-Object X` on hashtables does nothing, and the sort is unstable, so the order gets scrambled: use `Sort-Object { $_.X }`.
 11. `Control.DrawToBitmap` does not render RichTextBox content (relevant for screenshot tests).
+12. A hidden worker console is 120 columns wide, and PowerShell hard-wraps longer lines when stdout is redirected to a file. `New-WorkerScript` widens the buffer to 512 columns. Keep `Out-File -Width 512` in the elevated path for the same reason.
+13. The worker's `Output.txt` and `Errors.txt` are written in the console code page (OEM, for example 850), not ANSI. Read them with `Read-TaskLog` / `Read-TaskErrors` (they use the `OutputCodePage.txt` the worker records), never with `Get-Content`.
+14. Windows PowerShell's `Format-Table` dashes are only as long as the header, and number columns are right-aligned, so a value can start left of its dashes. `Get-ResultColumnBounds` finds the real boundary in the blank gap between dash runs.
