@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 # Started by Task Scheduler. Runs a quick (C: only) or, with -Full, a full (all connected drives) storage check, tidies old checks with the
 # normal retention rules, looks at free space and writes Logs\Scheduled\Last.json.
 # A balloon notification appears only when something needs attention. Nothing else is changed.
@@ -24,6 +24,7 @@ try {
     if (Test-Path -LiteralPath $labels) { $d = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $labels -Raw); if ($null -ne $d) { $named = @($d.PSObject.Properties | ForEach-Object { $_.Name }) } }
     $plan = @(Get-AuditPrunePlan $auditRoot 10 $named)
     if ($plan.Count) { $r = Remove-AuditRuns $plan $auditRoot; $result.Removed = $r.Removed }
+    try { . "$PSScriptRoot\Retention.ps1"; $lr = Invoke-LogRetention $root 10 $named; $result.Removed += [int]$lr.Removed } catch { }
     $s = Get-PccSettings
     $alerts = @(Get-FreeSpaceAlerts @(Get-DriveSnapshot -LocalOnly:(-not $Full)) $s.AlertFreePercent $s.AlertFreeGB)
     $result.Alerts = $alerts

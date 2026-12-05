@@ -45,3 +45,4 @@ These rules are mandatory. Each one names the mechanism that enforces it.
 - Removal of the local copy is permanent; the verified archive is the backup. Keep a second, independent copy of irreplaceable data.
 - Cancelling during the delete phase of **Remove local copy** leaves a partly deleted `.pcc-deleting-*` folder. The archive is unaffected.
 - Project sizes are logical bytes. pnpm hard links can be counted more than once.
+- Automatic retention deletes old logs and reports without asking: only items inside `Logs` with a recognised name and timestamp, newest 10 of each kind kept, links never followed. Storage checks keep the baseline and named checks as well. Nothing outside `Logs` is ever removed this way.

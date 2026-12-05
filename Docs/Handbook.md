@@ -292,6 +292,12 @@ Before **Remove local copy**, close VS Code, terminals, dev servers and Unity fo
 
 **Refresh tools** displays known executables found on PATH. **uv Python versions**, **uv tools**, **npm global packages**, **npm locations**, and **VS Code extensions** inspect their respective tools; results appear in Activity. Restart the dashboard after installing tools or updating PATH. A generic `python.exe` not found on PATH does not mean your verified `python3.12` or uv-managed Python is broken.
 
+### Results and automatic tidy-up
+
+Every result (a search, package details, a health check, a Wi-Fi test, a script run, an install) opens as a **friendly page**: a coloured verdict on top, tables, cards with the facts, orange warnings, red blockers and OK / Warning / Failed chips. The same page appears on **Activity** when a run finishes; while it runs you see the live text log. **Show text output** (or **Show raw text output** on the page) gives the plain text back, and **Copy text** copies it.
+
+The app removes old logs and reports by itself, when it starts and after every task. It keeps the **newest 10 of each kind** (task logs, install records, clean-up runs, path backups, each script's reports and run history, storage checks). Storage checks also keep your very first check (the baseline for comparisons) and any you gave a name. Settings, caches, the project index and archives are never touched.
+
 ### System and Activity
 **Health check** (System page) is read-only and needs no administrator rights. It reports disk health, Microsoft Defender and firewall state, how old the virus definitions are, when Windows last updated, whether a restart is pending, time since restart and the programs that start with Windows. Each line is OK, Warning or Attention; anything the app cannot read says Unavailable (never OK).
 

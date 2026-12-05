@@ -21,6 +21,8 @@ $engine = Join-Path $PSScriptRoot 'Engine'
 . "$engine\PackageActions.ps1"
 . "$engine\Scripts.ps1"
 . "$engine\Wifi.ps1"
+. "$engine\ResultView.ps1"
+. "$engine\Retention.ps1"
 $appVersion = $script:PccVersion
 # Themed message dialogs (UiKit: Show-Message). Ask defaults to "No".
 function Alert([string]$message) { [void](Show-Message $message 'PC Control Center' 'info' $false) }
@@ -398,7 +400,7 @@ function Start-Task([string]$label,[string]$command,[scriptblock]$onSuccess=$nul
     $dir=New-RunFolder (Join-Path $root 'Logs\Dashboard') 'Task'
     $w=Start-WorkerProcess $command $dir
     $script:task=[pscustomobject]@{Process=$w.Process;Label=$label;Output=$w.Output;Error=$w.Error;Folder=$dir;Elevated=$false;Completion=$w.Completion;OnSuccess=$onSuccess;Cancelled=$false;CancelWarning=$cancelWarning;ShowResult=$showResult;OutFile='';Marker=''}
-    Set-Busy $true; $status.Text="Running: $label"; $activity.Text="Starting $label..."
+    Set-Busy $true; $status.Text="Running: $label"; Show-ActivityText; $activity.Text="Starting $label..."
     if(-not $stay){$tabs.SelectedTab=$activityTab}
 }
 function Cancel-Task {
@@ -1138,7 +1140,18 @@ Set-ButtonRole $cancelButton 'danger'; $cancelButton.Enabled=$false
 [void](Btn $activityBar 'Open task logs' { Open-Local (Join-Path $root 'Logs\Dashboard') } $false)
 [void](Btn $activityBar 'Back to Home' { $tabs.SelectedTab=$homeTab } $false)
 $activity=New-Object Windows.Forms.TextBox; $activity.Multiline=$true; $activity.ReadOnly=$true; $activity.ScrollBars='Both'; $activity.WordWrap=$false; $activity.Font=New-Object Drawing.Font('Consolas',10); $activity.Text='Ready. Start an operation using the dashboard.'
+$script:activityWeb=$null; $script:activityFriendly=$false
+$script:activityToggle=Btn $activityBar 'Show text output' { Toggle-ActivityView } $false
 Tab-Layout $activityTab $activity $activityBar
+function Show-ActivityText { try{ if($script:activityWeb){ $script:activityWeb.Visible=$false }; $activity.Visible=$true; $script:activityFriendly=$false; $script:activityToggle.Text='Show friendly view' }catch{} }
+function Show-ActivityFriendly([string]$title,[string]$text,[string]$status,[string]$verdict){
+    try{
+        if(-not $script:activityWeb){ $script:activityWeb=New-ResultBrowser $title $text $status $verdict; $activity.Parent.Controls.Add($script:activityWeb); $script:activityWeb.BringToFront() }
+        else { Set-BrowserHtml $script:activityWeb (Get-ResultHtml $title $text $status $verdict) }
+        $script:activityWeb.Visible=$true; $activity.Visible=$false; $script:activityFriendly=$true; $script:activityToggle.Text='Show text output'
+    }catch{ Show-ActivityText }
+}
+function Toggle-ActivityView { if($script:activityFriendly){ Show-ActivityText } elseif($script:activityWeb){ $script:activityWeb.Visible=$true; $activity.Visible=$false; $script:activityFriendly=$true; $script:activityToggle.Text='Show text output' } }
 # Settings: external drive, appearance, maintenance.
 $settingsTab=Tab-New 'Settings' 'Settings' 'External drive, appearance and app maintenance' 0xE713 'Settings'
 $settingsFlow=New-Object Windows.Forms.FlowLayoutPanel; $settingsFlow.Dock='Fill'; $settingsFlow.FlowDirection='TopDown'; $settingsFlow.WrapContents=$false; $settingsFlow.AutoScroll=$true; $settingsFlow.Padding=New-Object Windows.Forms.Padding(0,4,0,0)
@@ -1182,6 +1195,14 @@ $aboutText.Text="PC Control Center $appVersion. Runs locally: no service, no net
 $aboutCard.Tag.Body.Controls.Add($aboutText)
 $settingsTab.Controls.Add($settingsFlow)
 # Keep the newest 10 storage checks, the first (baseline) and any you named; remove the rest after confirmation.
+# Automatic retention: only the newest 10 of each kind of log or report are kept (Engine\Retention.ps1).
+function Invoke-AutoTidy([bool]$announce=$false){
+    try{
+        Read-AuditNames
+        $r=Invoke-LogRetention $root 10 @($script:auditNames.Keys)
+        if($announce -and $r.Removed -gt 0){ Set-Status "Tidied $($r.Removed) old log(s) and report(s). The newest 10 of each kind are kept." }
+    }catch{}
+}
 function Tidy-OldAudits {
     Require-Drive
     $auditRoot=Join-Path $root 'Logs\Audits'
@@ -1896,13 +1917,15 @@ function Show-TextDialog([string]$title,[string]$text,[string]$okText='',[string
     if($okText){$ok=New-Object Windows.Forms.Button; $ok.Text=$okText; $ok.AutoSize=$true; $ok.MinimumSize=New-Object Drawing.Size(140,34); $ok.DialogResult='OK'; $bar.Controls.Add($ok)}
     $cancel=New-Object Windows.Forms.Button; $cancel.Text=$(if($okText){'Cancel'}else{'Close'}); $cancel.AutoSize=$true; $cancel.MinimumSize=New-Object Drawing.Size(110,34); $cancel.DialogResult='Cancel'; $bar.Controls.Add($cancel); $d.CancelButton=$cancel
     if($ok -and $typed){ $ok.Enabled=$false; $typed.Tag=@{Ok=$ok;Expected=$typeToConfirm}; $typed.Add_TextChanged({param($s,$e) $s.Tag.Ok.Enabled=($s.Text -ceq $s.Tag.Expected)}) }
-    $d.Controls.Add($box); $d.Controls.Add($bar)
+    $webDlg=$null; try{ $webDlg=New-ResultBrowser '' $text }catch{ $webDlg=$null }
+    if($webDlg){ $d.Controls.Add($webDlg) } else { $d.Controls.Add($box) }
+    $d.Controls.Add($bar)
     if($ok){$ok.Name='primary'}
     Apply-Theme $d
     try{
         $res=(Show-Styled $d)
         [pscustomobject]@{OK=($res -eq [Windows.Forms.DialogResult]::OK);Checked=$(if($check){$check.Checked}else{$false})}
-    }finally{$d.Dispose()}
+    }finally{ if($webDlg){ $webDlg.Dispose() }; $d.Dispose() }
 }
 # ---- In-app results: every report or result shows here when a run finishes ----
 function ConvertTo-ViewText([string]$t){ if(-not $t){ return '' }; (($t -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]','') -replace "`r?`n","`r`n") }
@@ -1918,19 +1941,39 @@ function Read-SharedText([string]$path){
         try{ $sr=New-Object IO.StreamReader($fs,[Text.Encoding]::UTF8); $sr.ReadToEnd() } finally { $fs.Dispose() }
     }catch{ '' }
 }
-function Show-ResultViewer([string]$title,[string]$text,[string]$htmlPath='',[string]$verdict=''){
+# Friendly result pages: tool text becomes tables, cards and chips (Engine\ResultView.ps1), in the app's colours.
+function ConvertTo-HtmlColor($c){ '#{0:x2}{1:x2}{2:x2}' -f $c.R,$c.G,$c.B }
+function Get-ResultPalette {
+    $T=$script:T
+    @{Bg=(ConvertTo-HtmlColor $T.Bg);Surface=(ConvertTo-HtmlColor $T.Surface);Ink=(ConvertTo-HtmlColor $T.Ink);Muted=(ConvertTo-HtmlColor $T.Muted);Border=(ConvertTo-HtmlColor $T.Border);Accent=(ConvertTo-HtmlColor $T.Accent);Good=(ConvertTo-HtmlColor $T.Good);Warn=(ConvertTo-HtmlColor $T.Warn);Bad=(ConvertTo-HtmlColor $T.Bad)}
+}
+function Get-ResultHtml([string]$title,[string]$text,[string]$status='',[string]$verdict=''){ ConvertTo-ResultHtml $title $text $status $verdict (Get-ResultPalette) }
+function Set-BrowserHtml($web,[string]$html){ $web.DocumentText=$html }
+function New-ResultBrowser([string]$title,[string]$text,[string]$status='',[string]$verdict=''){
+    $web=New-Object Windows.Forms.WebBrowser; $web.Dock='Fill'; $web.ScriptErrorsSuppressed=$true; $web.AllowWebBrowserDrop=$false; $web.IsWebBrowserContextMenuEnabled=$false; $web.WebBrowserShortcutsEnabled=$true
+    # Links in a result never navigate away from it.
+    $web.Add_Navigating({ param($s,$e) if($e.Url.AbsoluteUri -notmatch '^about:'){ $e.Cancel=$true } })
+    Set-BrowserHtml $web (Get-ResultHtml $title $text $status $verdict)
+    $web
+}
+function Show-ResultViewer([string]$title,[string]$text,[string]$htmlPath='',[string]$verdict='',[string]$status=''){
     $d=New-Object Windows.Forms.Form; $d.Text=$title; $d.Size=New-Object Drawing.Size(1040,720); $d.StartPosition='CenterParent'; $d.Font=$font; $d.MinimizeBox=$false
     $box=New-Object Windows.Forms.TextBox; $box.Multiline=$true; $box.ReadOnly=$true; $box.ScrollBars='Both'; $box.WordWrap=$false; $box.Dock='Fill'; $box.Font=New-Object Drawing.Font('Consolas',10); $box.BackColor=[Drawing.Color]::White
     $box.Text=$(if($text){$text}else{'(The run produced no text output.)'}); $box.SelectionStart=0; $box.SelectionLength=0
     $web=$null
-    if($htmlPath -and (Test-Path -LiteralPath $htmlPath -PathType Leaf)){
-        $web=New-Object Windows.Forms.WebBrowser; $web.Dock='Fill'; $web.ScriptErrorsSuppressed=$true
-        $web.Navigate((New-Object Uri $htmlPath).AbsoluteUri); $box.Visible=$false
-    }
+    try{
+        if($htmlPath -and (Test-Path -LiteralPath $htmlPath -PathType Leaf)){
+            $web=New-Object Windows.Forms.WebBrowser; $web.Dock='Fill'; $web.ScriptErrorsSuppressed=$true
+            $web.Navigate((New-Object Uri $htmlPath).AbsoluteUri)
+        } else {
+            $web=New-ResultBrowser $title $text $status $verdict
+        }
+        $box.Visible=$false
+    }catch{ $web=$null; $box.Visible=$true }
     $bar=Panel-Flow; $bar.Dock='Bottom'
     if($web){
         $tg=New-Object Windows.Forms.Button; $tg.Text='Show text output'; $tg.AutoSize=$true; $tg.MinimumSize=New-Object Drawing.Size(160,34)
-        $tg.Add_Click({ if($web.Visible){ $web.Visible=$false; $box.Visible=$true; $tg.Text='Show report' } else { $box.Visible=$false; $web.Visible=$true; $tg.Text='Show text output' } }.GetNewClosure())
+        $tg.Add_Click({ if($web.Visible){ $web.Visible=$false; $box.Visible=$true; $tg.Text='Show friendly view' } else { $box.Visible=$false; $web.Visible=$true; $tg.Text='Show text output' } }.GetNewClosure())
         $bar.Controls.Add($tg)
     }
     $cp=New-Object Windows.Forms.Button; $cp.Text='Copy text'; $cp.AutoSize=$true; $cp.MinimumSize=New-Object Drawing.Size(120,34)
@@ -1938,7 +1981,7 @@ function Show-ResultViewer([string]$title,[string]$text,[string]$htmlPath='',[st
     $cl=New-Object Windows.Forms.Button; $cl.Text='Close'; $cl.AutoSize=$true; $cl.MinimumSize=New-Object Drawing.Size(110,34); $cl.DialogResult='Cancel'; $bar.Controls.Add($cl); $d.CancelButton=$cl; $cl.Name='primary'
     if($web){ $d.Controls.Add($web) }
     $d.Controls.Add($box)
-    if($verdict){ $hd=New-Object Windows.Forms.Label; $hd.Text=$verdict; $hd.Dock='Top'; $hd.Height=36; $hd.TextAlign='MiddleLeft'; $hd.Padding=New-Object Windows.Forms.Padding(10,0,0,0); $hd.Font=New-Object Drawing.Font('Segoe UI Semibold',11); $d.Controls.Add($hd) }
+    if($verdict -and ($htmlPath -or -not $web)){ $hd=New-Object Windows.Forms.Label; $hd.Text=$verdict; $hd.Dock='Top'; $hd.Height=36; $hd.TextAlign='MiddleLeft'; $hd.Padding=New-Object Windows.Forms.Padding(10,0,0,0); $hd.Font=New-Object Drawing.Font('Segoe UI Semibold',11); $d.Controls.Add($hd) }
     $d.Controls.Add($bar)
     Apply-Theme $d
     try{ [void](Show-Styled $d) } finally { if($web){ $web.Dispose() }; $d.Dispose() }
@@ -1959,7 +2002,7 @@ function Start-ElevatedTask([string]$label,[string]$innerCommand){
     try{ $proc=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-EncodedCommand',$encoded) -Verb RunAs -PassThru }
     catch{ Alert 'Windows did not grant administrator rights, so nothing was run.'; return $false }
     $script:task=[pscustomobject]@{Process=$proc;Label=$label;Output='';Error='';Folder=$dir;Elevated=$true;Completion=$null;OnSuccess=$null;Cancelled=$false;CancelWarning='';ShowResult=$true;OutFile=$out;Marker=$mk}
-    Set-Busy $true; $status.Text="Running: $label (administrator)"; $tabs.SelectedTab=$activityTab; $activity.Text="Running $label with administrator rights. The result appears here and in a results window when it finishes."
+    Set-Busy $true; $status.Text="Running: $label (administrator)"; $tabs.SelectedTab=$activityTab; Show-ActivityText; $activity.Text="Running $label with administrator rights. The result appears here and in a results window when it finishes."
     $true
 }
 function Format-Preflight($pre){
@@ -2757,10 +2800,12 @@ $timer.Add_Tick({
             }
             $activity.AppendText("`r`n`r`n$result`r`nRecords: $($t.Folder)")
             $t.Process.Dispose(); $script:task=$null; Set-Busy $false
+            Invoke-AutoTidy
             try{Refresh-All}catch{Set-Status "Operation ended; refresh failed: $($_.Exception.Message)" 'warn'}
             $kind=if($null -eq $outcome){''}else{$outcome.Outcome}
             $short=switch($kind){'Succeeded'{"Done: $($t.Label)"}'Failed'{"Failed: $($t.Label)"}'Cancelled'{"Cancelled: $($t.Label)"}'Unverified'{"Could not verify: $($t.Label)"}default{$result}}
             Set-Status $short $(switch($kind){'Succeeded'{'good'}'Failed'{'bad'}'Unverified'{'warn'}'Cancelled'{'warn'}default{''}})
+            Show-ActivityFriendly $t.Label $message $(switch($kind){'Succeeded'{'good'}'Failed'{'bad'}'Cancelled'{'warn'}'Unverified'{'warn'}default{''}}) $short
             # Problems must never go unnoticed while the user is on another page.
             if($kind -in @('Failed','Unverified') -and $tabs.SelectedTab -ne $activityTab -and -not $t.ShowResult){
                 if(Ask "$short`r`n`r`n$result`r`n`r`nShow the details now?"){ $tabs.SelectedTab=$activityTab }
@@ -2769,7 +2814,7 @@ $timer.Add_Tick({
                 try{ & $t.OnSuccess $t.Folder }catch{ Alert $_.Exception.Message }
             }
             if($t.ShowResult -and $kind -ne 'Cancelled'){
-                try{ Show-ResultViewer $t.Label (ConvertTo-ViewText $message) (Get-ReportPath $message) $short }catch{ Alert $_.Exception.Message }
+                try{ Show-ResultViewer $t.Label (ConvertTo-ViewText $message) (Get-ReportPath $message) $short $(switch($kind){'Succeeded'{'good'}'Failed'{'bad'}default{'warn'}}) }catch{ Alert $_.Exception.Message }
             }
         }
     }catch{$status.Text="Activity monitor: $($_.Exception.Message)"}
@@ -2783,6 +2828,7 @@ $tabs.SelectedTab=$homeTab; Update-Nav
 try { Refresh-All } catch { Set-Status "Initial refresh failed: $($_.Exception.Message)" 'bad'; Alert $status.Text }
 try { Load-Help } catch { Set-Status "Help unavailable: $($_.Exception.Message)" 'warn' }
 if($status.Text -eq 'Ready'){ Set-Status "Ready. Everything here is read-only until you confirm an action." }
+Invoke-AutoTidy $true
 $timer.Start()
 # Automated UI smoke test (Tests\Smoke-Dashboard.ps1): exercises read-only
 # views after the form is shown, writes a result file and closes.
@@ -2849,7 +2895,15 @@ if($env:PCC_SMOKE_RESULT){
         try{ $tabs.SelectedTab=$scriptsTab; [Windows.Forms.Application]::DoEvents(); $all=$script:scriptItems.Count; $scriptsFilter.Text='dns'; $vis=@($script:scriptItems.ToArray() | Where-Object { $_.Button.Visible }).Count; $scriptsFilter.Text=''; $back=@($script:scriptItems.ToArray() | Where-Object { $_.Button.Visible }).Count; $lines.Add("SCRIPTS OK buttons=$all filtered=$vis restored=$back"); if($all -lt 20 -or $vis -lt 1 -or $back -ne $all){ $lines.Add('SCRIPTS FAIL button counts') } }catch{ $lines.Add("SCRIPTS FAIL $($_.Exception.Message)") }
         try{ $tabs.SelectedTab=$wifiTab; [Windows.Forms.Application]::DoEvents(); Fill-Grid $wifiGrid @([pscustomobject]@{Network='Home';Status='OK';Note='x'}) @('Network','Status','Note'); $wifiGrid.Rows[0].Selected=$true; $lines.Add("WIFI OK rows=$($wifiGrid.Rows.Count) verdict=$($wifiVerdict.Text.Length) chars"); $tabs.SelectedTab=$homeTab }catch{ $lines.Add("WIFI FAIL $($_.Exception.Message)") }
         try{ $tabs.SelectedTab=$wifiTab; [Windows.Forms.Application]::DoEvents(); foreach($n in 1..12){ Add-SignalSample $script:wifiSamples @{X=(Get-Date).AddSeconds($n*2);Y=[double](40+$n*3)} 90 }; Set-ChartData $wifiChart @{Series=@(@{Name='Signal %';Points=$script:wifiSamples.ToArray()});Unit='Signal %';MinY=0;MaxY=100;TimeFormat='HH:mm:ss'}; [Windows.Forms.Application]::DoEvents(); Set-WifiLive $true; $lines.Add("LIVE OK samples=$($script:wifiSamples.Count) live=$($script:wifiLive) title=$($script:wifiChartTitle.Text)"); Set-WifiLive $false; $script:wifiSamples.Clear(); $tabs.SelectedTab=$homeTab }catch{ $lines.Add("LIVE FAIL $($_.Exception.Message)") }
-        try{ $tmp=Join-Path $env:TEMP 'pcc-smoke-report.html'; Set-Content -LiteralPath $tmp -Value '<html><body><h1>Smoke</h1></body></html>'; $rp=Get-ReportPath "x`r`nReport: $tmp"; $vt=ConvertTo-ViewText ("a"+[char]0+"b`nc"); $lines.Add("VIEWER OK reportPath=$($rp -eq $tmp) text=[$($vt -replace "`r`n",'|')] none=[$(Get-ReportPath 'Report: C:\nope.html')]"); if($rp -ne $tmp -or $vt -ne "ab`r`nc"){ $lines.Add('VIEWER FAIL') }; $script:smokeHtml=$tmp }catch{ $lines.Add("VIEWER FAIL $($_.Exception.Message)") }
+        try{
+            $tx="Name   Id`r`n-----------------------`r`nGit     Git.Git`r`n`r`nStatus: OK`r`nVersion: 1"
+            $fw=New-ResultBrowser 'Smoke result' $tx 'good' 'Done'; $fh=New-Object Windows.Forms.Form; $fh.Controls.Add($fw); $fh.Show()
+            $sw=[Diagnostics.Stopwatch]::StartNew(); while($sw.ElapsedMilliseconds -lt 5000 -and ($fw.ReadyState -ne 'Complete' -or -not $fw.Document -or -not $fw.Document.Body)){ [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 50 }
+            $inner=[string]$fw.Document.Body.InnerText; $rows=$fw.Document.GetElementsByTagName('tr').Count
+            $fh.Close(); $fh.Dispose()
+            $lines.Add("FRIENDLY OK rows=$rows hasTitle=$($inner -match 'Smoke result') hasGit=$($inner -match 'Git.Git') hasOk=$($inner -match 'OK')")
+            if($rows -lt 3 -or $inner -notmatch 'Git.Git'){ $lines.Add('FRIENDLY FAIL page did not render') }
+        }catch{ $lines.Add("FRIENDLY FAIL $($_.Exception.Message)") }        try{ $tmp=Join-Path $env:TEMP 'pcc-smoke-report.html'; Set-Content -LiteralPath $tmp -Value '<html><body><h1>Smoke</h1></body></html>'; $rp=Get-ReportPath "x`r`nReport: $tmp"; $vt=ConvertTo-ViewText ("a"+[char]0+"b`nc"); $lines.Add("VIEWER OK reportPath=$($rp -eq $tmp) text=[$($vt -replace "`r`n",'|')] none=[$(Get-ReportPath 'Report: C:\nope.html')]"); if($rp -ne $tmp -or $vt -ne "ab`r`nc"){ $lines.Add('VIEWER FAIL') }; $script:smokeHtml=$tmp }catch{ $lines.Add("VIEWER FAIL $($_.Exception.Message)") }
         try{ $tabs.SelectedTab=$startupTab; [Windows.Forms.Application]::DoEvents(); $lines.Add("STARTUP OK rows=$($startupGrid.Rows.Count) on=$(@($script:startupRows | Where-Object { $_.Enabled }).Count) info=$($startupInfo.Text.Substring(0,30))"); if($startupGrid.Rows.Count -lt 1){ $lines.Add('STARTUP FAIL empty') }; $tabs.SelectedTab=$homeTab }catch{ $lines.Add("STARTUP FAIL $($_.Exception.Message)") }
         try{ $wb=Get-WifiBasicInfo; $lines.Add("WIFIBASIC OK $(if($wb){"state=$($wb.State) ch=$($wb.Channel) signal=$($wb.Signal) rssi=$($wb.RssiDbm)"}else{'no adapter'})") }catch{ $lines.Add("WIFIBASIC FAIL $($_.Exception.Message)") }
         if($env:PCC_SMOKE_DIALOG_DIR){
